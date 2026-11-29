@@ -7,6 +7,32 @@ import qq_settings as qq
 
 
 class QQSettingsTests(unittest.TestCase):
+    def test_semantic_filter_custom_reply_and_default_trigger_words(self):
+        with tempfile.TemporaryDirectory() as tmp,patch.object(qq,'DATA',Path(tmp)):
+            cfg=qq.load_config()
+            self.assertEqual(cfg['keywords'],['DS','ds','DeepSeek','deepseek','鲸鱼娘','大肥鱼','肥鱼','小鲸鱼'])
+            self.assertTrue(cfg['semanticModeration']);self.assertEqual(cfg['moderationAction'],'silent')
+            saved=qq.save_config({'moderationAction':'reply','moderationReply':'别拿这话来烦我。'})
+            self.assertEqual(saved['moderationReply'],'别拿这话来烦我。')
+            for body in ({'moderationAction':'unknown'},{'semanticModeration':'yes'},{'moderationReply':''},{'moderationReply':'x'*301}):
+                with self.assertRaises(ValueError):qq.save_config(body)
+
+    def test_blocklist_and_content_filter_are_validated_and_persisted(self):
+        with tempfile.TemporaryDirectory() as tmp,patch.object(qq,'DATA',Path(tmp)):
+            saved=qq.save_config({'blockedUsers':['100001','100001'],'filterUnfriendly':True,'blockedTerms':['屏蔽词']})
+            self.assertEqual(saved['blockedUsers'],['100001']);self.assertTrue(saved['filterUnfriendly'])
+            self.assertEqual(qq.load_config()['blockedTerms'],['屏蔽词'])
+            for body in ({'blockedUsers':['bad']},{'filterUnfriendly':'yes'},{'blockedTerms':['']},{'blockedTerms':['x'*61]}):
+                with self.assertRaises(ValueError):qq.save_config(body)
+
+    def test_numeric_validation_identifies_field_and_range_without_changing_saved_config(self):
+        with tempfile.TemporaryDirectory() as tmp,patch.object(qq,'DATA',Path(tmp)):
+            qq.save_config({'probability':1,'cooldownSeconds':5,'maxPerMinute':60})
+            file=Path(tmp)/'qq/settings.json';before=file.read_bytes()
+            for patch_body,message in [({'maxPerMinute':100},'每分钟最多回复应为1到60的整数'),({'maxPerMinute':1.5},'每分钟最多回复应为1到60的整数'),({'cooldownSeconds':301},'回复间隔应为0到300秒'),({'probability':2},'普通消息接话概率应为0%到100%')]:
+                with self.assertRaisesRegex(ValueError,message):qq.save_config(patch_body)
+                self.assertEqual(file.read_bytes(),before)
+
     def test_hour_slots_are_optional_validated_and_persist_without_changing_other_settings(self):
         with tempfile.TemporaryDirectory() as tmp,patch.object(qq,'DATA',Path(tmp)):
             self.assertIsNone(qq.load_config()['activeHourSlots'])

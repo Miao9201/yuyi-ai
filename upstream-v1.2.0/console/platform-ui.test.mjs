@@ -94,21 +94,28 @@ async function browser({full=false,fail=[],qqConfig={}}={}){
     get innerHTML(){return this._html||'';}
   }
   for(const match of html.slice(0,html.indexOf('<script>')).matchAll(/<(\w+)\b[^>]*\bid="([^"]+)"[^>]*>/g))nodes.set(match[2],new Element(match[1],match[2]));
+  for(const match of html.slice(0,html.indexOf('<script>')).matchAll(/<select\b[^>]*\bid="([^"]+)"[^>]*>([\s\S]*?)<\/select>/g)){
+    for(const option of match[2].matchAll(/<option\b[^>]*value="([^"]*)"[^>]*>([\s\S]*?)<\/option>/g)){
+      const node=new Element('option');node.value=option[1];node.textContent=option[2];nodes.get(match[1]).append(node);
+    }
+  }
   const nav=[...html.matchAll(/<button data-tab="([^"]+)"/g)].map(m=>{const button=new Element('button');button.dataset.tab=m[1];return button;});
   const document={body:new Element('body'),title:'',getElementById:id=>nodes.get(id)||null,createElement:tag=>new Element(tag),querySelector:selector=>selector.startsWith('#')?nodes.get(selector.slice(1))||null:nav.find(b=>selector==='nav button[data-tab="'+b.dataset.tab+'"]')||null,querySelectorAll:selector=>selector==='nav button'?nav:selector==='main > section'?[...nodes.values()].filter(n=>n.id.startsWith('tab-')):[]};
   const data={
     qq:{enabled:true,wechatEnabled:true,privateUsers:['100001'],groups:['200001'],persona:'dafeiyu',groupPersona:'dafeiyu',probability:.1,cooldownSeconds:5,maxPerMinute:6,keywords:['大肥鱼'],quietHours:[0,7],activeHours:[0,24],emotionAware:true,replyOptions:{visionEnabled:true,sceneEnabled:true,emotionEnabled:true}},
-    roles:[{name:'dafeiyu',title:'大肥鱼'},{name:'private_fixture',title:'私人人设',isPrivate:true}],
+    roles:[{name:'dafeiyu',title:'大肥鱼'},{name:'linmuwan',title:'林慕婉',isDefault:true},{name:'private_fixture',title:'私人人设',isPrivate:true}],
     wechat:{enabled:true},
     state:{enabled:true,platforms:{wechat:true,qq:true},bot:{running:true},desktop:{transport:'ilink',detail:'微信已连接'},personas:{count:2,current:'linmuwan'},config:{model:'fixture'}},
     worker:{loggedIn:true,bot:'100002',nickname:'测试机器人',detail:'QQ已登录',worker:{detail:'QQ已连接，后台监听中'}},
-    items:[{key:'sceneEnabled',kind:'bool',value:true},{key:'historyRecentTurns',kind:'number',value:3},{key:'defaultPersona',kind:'string',value:'linmuwan'},{key:'chatModel',kind:'string',value:'fixture'},{key:'chatBaseUrl',kind:'string',value:'https://fixture.invalid/v1'},{key:'chatTemperature',kind:'number',value:.75},{key:'taskTimeoutMs',kind:'number',value:45000},{key:'visionModelDeepseek',kind:'string',value:'fixture-vision'}],
+    items:[{key:'sceneEnabled',kind:'bool',value:true},{key:'historyRecentTurns',kind:'number',value:3},{key:'historyOlderChars',kind:'number',value:40},{key:'defianceChance',kind:'number',value:.16,zh:'顶嘴概率'},{key:'emotionDriftChance',kind:'number',value:.29,zh:'情绪漂移概率'},{key:'defaultPersona',kind:'string',value:'linmuwan'},{key:'chatModel',kind:'string',value:'fixture'},{key:'chatBaseUrl',kind:'string',value:'https://fixture.invalid/v1'},{key:'chatTemperature',kind:'number',value:.75},{key:'taskTimeoutMs',kind:'number',value:45000},{key:'visionModelDeepseek',kind:'string',value:'fixture-vision'}],
   };
   Object.assign(data.qq,qqConfig);
   async function api(path,opts){
     const method=opts?.method||'GET',body=opts?.body?JSON.parse(opts.body):undefined;requests.push({method,path,body});
     if(failures.has(path))throw Error('synthetic unavailable');
     if(method==='POST'){
+      if(path==='/api/wechat/login')return {ok:true,connected:true};
+      if(path==='/api/qq/login')return copy(data.loginResult||{});
       if(path==='/api/qq/config'){Object.assign(data.qq,body);return {ok:true,config:copy(data.qq)};}
       if(path==='/api/wechat/config'){Object.assign(data.wechat,body);return {ok:true,config:copy(data.wechat)};}
       if(path==='/api/config')return {ok:true,changed:Object.keys(body.patch)};
@@ -130,13 +137,14 @@ async function browser({full=false,fail=[],qqConfig={}}={}){
   const location={get hash(){return hash;},set hash(value){hash=value?(value.startsWith('#')?value:'#'+value):'';}};
   const context=vm.createContext({document,location,console,Event:class{constructor(type){this.type=type;}},setTimeout:()=>0,clearTimeout(){},setInterval:fn=>{timers.push(fn);return timers.length;},clearInterval(){},confirm:()=>true,window:{dispatchEvent:e=>{for(const fn of events.get(e.type)||[])fn(e);},addEventListener:(name,fn)=>{if(!events.has(name))events.set(name,[]);events.get(name).push(fn);}},fetch:async(path,opts)=>{const data=await api(path,opts);return {ok:true,status:200,json:async()=>data};},api,post:(path,body)=>api(path,{method:'POST',body:JSON.stringify(body)}),toast(){}});
   if(full)vm.runInContext(main,context,{filename:'index.html'});
+  else vm.runInContext(main.slice(main.indexOf('function pollUi('),main.indexOf('// ── tabs ──')),context);
   vm.runInContext(qq,context,{filename:'qq-ui.js'});await settle();
   return {nodes,data,requests,failures,context,pauseNext(path){let release;gates.set(path,new Promise(r=>{release=r;}));return release;},async navigate(hash){location.hash=hash;await Promise.all((events.get('hashchange')||[]).map(fn=>fn()));await settle();},async poll(){for(const fn of timers)await fn();await settle();}};
 }
 
 test('QQ and WeChat save only their own platform fields',async()=>{
   const b=await browser();
-  b.nodes.get('wechatEnabled').checked=false;await b.nodes.get('wechatSave').click();
+  b.nodes.get('wechatEnabled').checked=false;await b.nodes.get('wechatEnabled').onchange();
   assert.deepEqual(b.requests.find(r=>r.method==='POST'&&r.path==='/api/wechat/config').body,{enabled:false});
   b.nodes.get('qqPersona').value='private_fixture';await b.nodes.get('qqSaveUsers').click();
   const users=b.requests.find(r=>r.method==='POST'&&r.path==='/api/qq/config').body;
@@ -145,7 +153,48 @@ test('QQ and WeChat save only their own platform fields',async()=>{
   const params=b.requests.filter(r=>r.method==='POST'&&r.path==='/api/qq/config').at(-1).body;
   assert.deepEqual(params.replyOptions,{visionEnabled:true,sceneEnabled:true,emotionEnabled:true});
   assert.deepEqual(params.activeHourSlots,Array.from({length:17},(_,i)=>i+7));assert.equal('enabled' in params,false);assert.equal('persona' in params,false);
-  assert.deepEqual(b.nodes.get('qqGroupPersona').children.map(x=>x.value),['dafeiyu']);
+  assert.deepEqual(b.nodes.get('qqGroupPersona').children.map(x=>x.value),['dafeiyu','linmuwan']);
+});
+
+test('WeChat shows one own-account login and never requests guest registration',async()=>{
+  const b=await browser({full:true});await b.navigate('#accounts');
+  assert.equal(b.nodes.has('btnCreateAccount'),false);assert.equal(b.nodes.has('accountLabel'),false);
+  assert.equal(b.nodes.has('accountQrPanel'),false);
+  assert.equal(b.nodes.has('wechatSave'),false);assert.equal(b.nodes.has('btnReloadAccounts'),false);
+  assert.match(b.nodes.get('wechatAccountStatus').textContent,/扫码登录/);
+  assert.equal(b.nodes.get('qqOverviewAccount').textContent,'测试机器人（100002）');
+  assert.equal(b.nodes.has('qqOverviewDetails'),false);
+  await b.nodes.get('wechatLogin').click();
+  const login=b.requests.find(r=>r.method==='POST'&&r.path==='/api/wechat/login');
+  assert.deepEqual(login.body,{});assert.equal(b.requests.some(r=>r.path.startsWith('/api/accounts')),false);
+  assert.equal(b.nodes.get('wechatLogin').disabled,false);
+});
+
+test('a failed automatic WeChat switch save restores the previous value and permits retry',async()=>{
+  const b=await browser(),input=b.nodes.get('wechatEnabled');
+  assert.equal(input.checked,true);b.failures.add('/api/wechat/config');
+  input.checked=false;await input.onchange();
+  assert.equal(input.checked,true);assert.equal(input.disabled,false);
+  assert.equal(b.requests.filter(r=>r.method==='POST'&&r.path==='/api/qq/config').length,0);
+  b.failures.clear();input.checked=false;await input.onchange();
+  assert.equal(input.checked,false);assert.equal(b.data.wechat.enabled,false);
+});
+
+test('WeChat overview shows current role details without the internal account identifier',async()=>{
+  const b=await browser({full:true});
+  b.data.state.desktop.contact='internal-user@im.wechat';b.data.state.desktop.contactSource='identifier';
+  b.data.state.profile={name:'角色A',gender:'女生',relationship:'虚构陪伴角色',address:'宝宝'};
+  await b.poll();
+  assert.equal(b.nodes.get('wxOverviewAccount').textContent,'当前微信用户');
+  assert.equal(b.nodes.get('wechatAccountName').textContent,'已登录');
+  assert.equal(b.nodes.get('wxOverviewProfile').textContent,'女生 · 称呼：宝宝');
+  assert.equal(b.nodes.has('wxOverviewDetails'),false);
+  b.data.state.profile={name:'角色B',gender:'男生',address:'朋友'};await b.poll();
+  assert.equal(b.nodes.get('wxOverviewPersona').textContent,'角色B');
+  assert.equal(b.nodes.get('wxOverviewProfile').textContent,'男生 · 称呼：朋友');
+  b.data.state.desktop.contact='未绑定微信';b.data.state.desktop.contactSource='none';await b.poll();
+  assert.equal(b.nodes.get('wxOverviewAccount').textContent,'未登录');
+  assert.equal(b.nodes.get('wechatAccountName').textContent,'未登录');
 });
 
 test('the hour bar has 24 cells, imports old quiet hours and saves only QQ slots',async()=>{
@@ -156,6 +205,46 @@ test('the hour bar has 24 cells, imports old quiet hours and saves only QQ slots
   const body=b.requests.filter(r=>r.path==='/api/qq/config'&&r.method==='POST').at(-1).body;
   assert.deepEqual(body.activeHourSlots,Array.from({length:17},(_,i)=>i+7));
   assert.equal('quietHours' in body,false);assert.equal('activeHours' in body,false);
+});
+
+test('QQ member blocks and text filtering save through their own panels without changing personas',async()=>{
+  const b=await browser({qqConfig:{blockedUsers:['100002'],filterUnfriendly:true,blockedTerms:['旧词']}});
+  assert.equal(b.nodes.get('qqBlockedUsers').value,'100002');assert.equal(b.nodes.get('qqFilterUnfriendly').checked,true);
+  b.nodes.get('qqBlockedUsers').value='100002\n100003';await b.nodes.get('qqSaveUsers').click();
+  const users=b.requests.filter(r=>r.method==='POST').at(-1).body;
+  assert.deepEqual(users.blockedUsers,['100002','100003']);assert.equal('filterUnfriendly' in users,false);
+  b.nodes.get('qqFilterUnfriendly').checked=false;b.nodes.get('qqBlockedTerms').value='新词，另一个';await b.nodes.get('qqSaveParameters').click();
+  const params=b.requests.filter(r=>r.method==='POST').at(-1).body;
+  assert.equal(params.filterUnfriendly,false);assert.deepEqual(params.blockedTerms,['新词','另一个']);assert.equal('blockedUsers' in params,false);assert.equal('persona' in params,false);
+});
+
+test('custom moderation reply stores only the suffix and previews the automatically supplied member name',async()=>{
+  const b=await browser({qqConfig:{semanticModeration:true,moderationAction:'reply',moderationReply:'别拿这话烦我。'}});
+  assert.equal(b.nodes.get('qqModerationReplyBlock').hidden,false);
+  assert.equal(b.nodes.get('qqSemanticModeration').checked,true);
+  b.nodes.get('qqModerationReply').value='停止骚扰。';b.nodes.get('qqModerationReply').oninput();
+  assert.equal(b.nodes.get('qqModerationPreview').textContent,'回复预览：群友昵称，停止骚扰。');
+  await b.nodes.get('qqSaveParameters').click();
+  const saved=b.requests.filter(r=>r.method==='POST').at(-1).body;
+  assert.equal(saved.moderationAction,'reply');assert.equal(saved.moderationReply,'停止骚扰。');assert.equal(saved.semanticModeration,true);
+  b.nodes.get('qqModerationAction').value='silent';b.nodes.get('qqModerationAction').onchange();assert.equal(b.nodes.get('qqModerationReplyBlock').hidden,true);
+});
+
+test('invalid QQ numeric fields are rejected before POST and the draft survives correction',async()=>{
+  const b=await browser();
+  for(const [id,values] of [['qqProbability',['','101','-1','NaN']],['qqCooldown',['','301','-1','Infinity']],['qqMaxPerMinute',['','100','0','1.5']]]){
+    const input=b.nodes.get(id),before=input.value;
+    for(const value of values){
+      input.value=value;await b.nodes.get('qqSaveParameters').click();
+      assert.equal(b.requests.some(r=>r.method==='POST'),false,id+'='+value);
+      assert.equal(input.getAttribute('aria-invalid'),'true');assert.equal(input.value,value);
+    }
+    input.value=before;input.oninput();assert.equal(input.getAttribute('aria-invalid'),'false');
+  }
+  b.nodes.get('qqProbability').value='100';b.nodes.get('qqCooldown').value='5';b.nodes.get('qqMaxPerMinute').value='60';
+  await b.nodes.get('qqSaveParameters').click();
+  const saved=b.requests.find(r=>r.method==='POST').body;
+  assert.equal(saved.probability,1);assert.equal(saved.cooldownSeconds,5);assert.equal(saved.maxPerMinute,60);
 });
 
 test('the hour bar supports drag painting, keyboard changes and all-day modes',async()=>{
@@ -183,13 +272,13 @@ test('entering users reloads custom personas and excludes invalid QQ identifiers
 
 test('a failed initial platform load cannot overwrite saved settings',async()=>{
   const b=await browser({fail:['/api/qq/config']});
-  await b.nodes.get('qqSaveUsers').click();await b.nodes.get('qqSaveParameters').click();await b.nodes.get('wechatSave').click();
+  await b.nodes.get('qqSaveUsers').click();await b.nodes.get('qqSaveParameters').click();await b.nodes.get('wechatEnabled').onchange();
   assert.deepEqual(b.requests.filter(r=>r.method==='POST'),[]);
 });
 
 test('a failed refresh also blocks saves until settings have loaded again',async()=>{
   const b=await browser();b.failures.add('/api/qq/config');await b.navigate('#accounts');
-  await b.nodes.get('qqSaveUsers').click();await b.nodes.get('qqSaveParameters').click();await b.nodes.get('wechatSave').click();
+  await b.nodes.get('qqSaveUsers').click();await b.nodes.get('qqSaveParameters').click();await b.nodes.get('wechatEnabled').onchange();
   assert.deepEqual(b.requests.filter(r=>r.method==='POST'),[]);
   b.failures.clear();await b.navigate('#config');await b.nodes.get('qqSaveUsers').click();
   assert.equal(b.requests.filter(r=>r.method==='POST'&&r.path==='/api/qq/config').length,1);
@@ -198,7 +287,7 @@ test('a failed refresh also blocks saves until settings have loaded again',async
 test('failed status requests replace the previous listening status in both QQ views',async()=>{
   const b=await browser();assert.match(b.nodes.get('qqStatus').textContent,/监听/);
   b.failures.add('/api/state');await b.poll();
-  for(const id of ['qqStatus','qqOverview'])assert.match(b.nodes.get(id).textContent,/不可用|失败|暂未|未能/,id+' must not keep reporting a stale healthy connection');
+  for(const id of ['qqStatus','qqOverview'])assert.match(b.nodes.get(id).textContent,/不可用|失败|暂未|未能|未知/,id+' must not keep reporting a stale healthy connection');
 });
 
 test('QQ status reflects its switch and the global reply stop',async()=>{
@@ -225,7 +314,27 @@ test('QQ waiting for login never inherits an old worker listening message',async
   const b=await browser();b.data.worker.loggedIn=false;b.data.worker.detail='请扫码并在手机确认登录';
   await b.poll();assert.match(b.nodes.get('qqStatus').textContent,/请扫码/);
   assert.doesNotMatch(b.nodes.get('qqStatus').textContent,/监听/);
-  assert.equal(b.nodes.get('qqOverview').textContent,'待登录');
+  assert.equal(b.nodes.get('qqOverview').textContent,'待扫码');
+});
+
+test('an unavailable QQ status does not claim the account is logged out',async()=>{
+  const b=await browser();b.data.worker.loggedIn=null;b.data.worker.detail='QQ连接状态未知，请稍后刷新';
+  await b.poll();
+  assert.equal(b.nodes.get('qqOverview').textContent,'状态未知');
+  assert.equal(b.nodes.get('qqOverviewAccount').textContent,'状态未知');
+  assert.doesNotMatch(b.nodes.get('qqStatus').textContent,/扫码|未登录/);
+});
+
+test('QQ phone confirmation is shown as pending instead of a fresh login request',async()=>{
+  const b=await browser();Object.assign(b.data.worker,{loggedIn:false,loginPhase:'qrcode_scanned',detail:'二维码已扫描，等待手机确认'});
+  await b.poll();assert.equal(b.nodes.get('qqOverview').textContent,'等待确认');
+});
+
+test('QQ login shows a QR only when ready and hides the old QR while restoring',async()=>{
+  const b=await browser();b.data.worker.loggedIn=false;b.data.loginResult={ready:true};
+  await b.nodes.get('qqLogin').click();assert.equal(b.nodes.get('qqQrPanel').hidden,false);
+  b.data.loginResult={waiting:true};
+  await b.nodes.get('qqLogin').click();assert.equal(b.nodes.get('qqQrPanel').hidden,true);
 });
 
 test('the users page restores its header after backend recovery without navigating away',async()=>{
@@ -253,6 +362,29 @@ test('WeChat parameter saves exclude API settings and the shared API table saves
   assert.ok(b.nodes.has('personaWechatSave'));assert.ok(b.nodes.has('qqPersonaSave'));
 });
 
+test('probability percentages convert on save while unchanged ratios and other units retain their values',async()=>{
+  const b=await browser({full:true});await vm.runInContext('loadConfig()',b.context);await settle();
+  assert.equal(b.nodes.get('cfg_defianceChance').value,'16');
+  assert.equal(b.nodes.get('cfg_emotionDriftChance').value,'29');
+  assert.equal(b.nodes.get('cfg_historyOlderChars').value,'40');
+  assert.match(b.nodes.get('cfgBody').innerHTML,/number-unit[^>]*>%/);
+  assert.match(b.nodes.get('cfgBody').innerHTML,/number-unit[^>]*>轮/);
+  assert.equal(b.nodes.get('cfgBody').innerHTML.includes('<code'),false);
+  b.nodes.get('cfg_defianceChance').value='25';await b.nodes.get('btnSaveConfig').click();
+  const patch=b.requests.filter(r=>r.path==='/api/config'&&r.method==='POST').at(-1).body.patch;
+  assert.equal(patch.defianceChance,.25);assert.equal(patch.emotionDriftChance,.29);
+  assert.equal(patch.historyOlderChars,40);assert.equal(patch.historyRecentTurns,3);
+});
+
+test('invalid percentages or blank numeric parameters never reach the configuration API',async()=>{
+  const b=await browser({full:true});await vm.runInContext('loadConfig()',b.context);await settle();
+  b.nodes.get('cfg_defianceChance').value='101';await b.nodes.get('btnSaveConfig').click();
+  assert.equal(b.requests.some(r=>r.path==='/api/config'&&r.method==='POST'),false);
+  b.nodes.get('cfg_defianceChance').value='16';b.nodes.get('cfg_historyRecentTurns').value='';
+  await b.nodes.get('btnSaveConfig').click();
+  assert.equal(b.requests.some(r=>r.path==='/api/config'&&r.method==='POST'),false);
+});
+
 test('persona defaults save independently and optional group role remains explicit',async()=>{
   const b=await browser({full:true});
   await b.navigate('#personas');await settle();
@@ -268,6 +400,24 @@ test('persona defaults save independently and optional group role remains explic
   assert.equal(b.nodes.get('personaBody').value,'UNSAVED_DRAFT');
   const userMarkup=html.split('id="tab-accounts"')[1].split('id="tab-overview"')[0];
   assert.equal(userMarkup.includes('id="qqPersona"'),false);
+});
+
+test('the shared library applies either public persona to either platform without changing the other default',async()=>{
+  const b=await browser({full:true});await b.navigate('#personas');
+  for(const id of ['personaWechatDefault','qqPersona','qqGroupPersona']){
+    const choices=b.nodes.get(id).options.map(o=>o.value);
+    assert.ok(choices.includes('linmuwan'),id);assert.ok(choices.includes('dafeiyu'),id);
+  }
+  await vm.runInContext("openPersona('linmuwan')",b.context);
+  await b.nodes.get('btnApplyPersonaQQ').click();await settle();
+  assert.equal(b.data.qq.persona,'linmuwan');assert.equal(b.data.qq.groupPersona,'linmuwan');
+  assert.equal(b.requests.some(r=>r.method==='POST'&&r.path==='/api/personas/default'),false);
+  await vm.runInContext("openPersona('dafeiyu')",b.context);
+  await b.nodes.get('btnApplyPersonaWechat').click();await settle();
+  assert.equal(b.data.roles.find(r=>r.isDefault).name,'dafeiyu');assert.equal(b.data.qq.persona,'linmuwan');
+  assert.equal(b.requests.filter(r=>r.method==='POST'&&r.path==='/api/qq/config').length,1);
+  b.nodes.get('btnNewPersona').click();await b.nodes.get('btnApplyPersonaQQ').click();
+  assert.equal(b.requests.filter(r=>r.method==='POST'&&r.path==='/api/qq/config').length,1,'unsaved new roles cannot be applied');
 });
 
 test('an old QQ read cannot undo a newer saved persona choice',async()=>{
@@ -293,4 +443,26 @@ test('overview management links and browser hash navigation open the requested p
   const b=await browser({full:true});await b.navigate('#personas');
   assert.equal(vm.runInContext('state.currentTab',b.context),'personas');
   await b.navigate('#accounts');assert.equal(vm.runInContext('state.currentTab',b.context),'accounts');
+});
+
+function polling(){
+  const ticks=[],events=new Map(),cleared=[],document={hidden:false};
+  const window={addEventListener:(name,callback)=>events.set(name,callback)};
+  const context=vm.createContext({document,window,setInterval:callback=>{ticks.push(callback);return ticks.length;},clearInterval:id=>cleared.push(id)});
+  vm.runInContext(main.slice(main.indexOf('function pollUi('),main.indexOf('// ── tabs ──')),context);
+  return {context,document,ticks,events,cleared};
+}
+test('UI automatic polling skips hidden pages, inactive sections and an unfinished read',async()=>{
+  const p=polling();let count=0,active=true,release;
+  p.context.pollUi(()=>{count++;return new Promise(r=>{release=r;});},1000,()=>active);
+  p.document.hidden=true;await p.ticks[0]();assert.equal(count,0);
+  p.document.hidden=false;active=false;await p.ticks[0]();assert.equal(count,0);
+  active=true;const first=p.ticks[0]();await p.ticks[0]();assert.equal(count,1);
+  release();await first;const next=p.ticks[0]();assert.equal(count,2);release();await next;
+  p.events.get('pagehide')();assert.deepEqual(p.cleared,[1]);
+});
+test('UI polling releases its busy guard even after a failed read',async()=>{
+  const p=polling();let count=0;
+  p.context.pollUi(async()=>{count++;if(count===1)throw Error('synthetic');},1000);
+  await assert.rejects(p.ticks[0],/synthetic/);await p.ticks[0]();assert.equal(count,2);
 });

@@ -40,7 +40,7 @@ def get_config():
         'vision_model': upstream.get('visionModelDeepseek') or model,
         'temperature': upstream.get('chatTemperature', 0.75),
         'timeout_ms': upstream.get('taskTimeoutMs', 45000),
-        'has_key': settings.KEYFILE.is_file(),
+        'has_key': settings.KEYFILE.is_file() or ( __import__('os').environ.get('YUYI_SERVICE')=='1' and bool(__import__('service_secrets').secret('YUYI_CHAT_API_KEY'))),
         'transport': transport,
     }
     if transport == 'desktop':
@@ -138,10 +138,49 @@ def list_models(payload):
     return {'models': models}
 
 
+LEGACY_KEYS = frozenset(('visionApiKey','visionDeepseekApiKey','imageGenApiKey','anysearchApiKey','chatApiKey'))
+
+
+def legacy_file():
+    return settings.DATA/'legacy-api-keys.dpapi'
+
+
+def legacy_read():
+    file = legacy_file()
+    return json.loads(settings.protect(file.read_bytes(), True)) if file.exists() else {}
+
+
+def legacy_save(payload):
+    if set(payload)-LEGACY_KEYS or any(
+        not isinstance(value,str) or not value.strip() or len(value)>8192 or
+        any(ord(char)<32 for char in value) for value in payload.values()
+    ):
+        raise APISettingsError('专用密钥格式无效')
+    saved = {**legacy_read(), **{key:value.strip() for key,value in payload.items()}}
+    settings.atomic_write(legacy_file(), settings.protect(json.dumps(saved).encode('utf8')))
+    return {'configured': sorted(saved)}
+
+
+def legacy_migrate():
+    config = _read(UPSTREAM_CONFIG)
+    keys = {name:config[name] for name in LEGACY_KEYS if isinstance(config.get(name),str) and config[name].strip()}
+    if not keys:
+        return {'migrated':0}
+    legacy_save(keys)
+    # Confirm the encrypted copy before removing the plaintext values.
+    verified = legacy_read()
+    if any(verified.get(name)!=value.strip() for name,value in keys.items()):
+        raise APISettingsError('专用密钥迁移校验失败',500)
+    for name in keys:
+        config[name] = ''
+    settings.atomic_write(UPSTREAM_CONFIG, json.dumps(config,ensure_ascii=False,indent=2).encode('utf8'))
+    return {'migrated':len(keys)}
+
+
 def main():
     try:
         operation = sys.argv[1] if len(sys.argv) == 2 else ''
-        if operation not in ('get', 'save', 'test', 'models'):
+        if operation not in ('get', 'save', 'test', 'models', 'legacy-read', 'legacy-status', 'legacy-save', 'legacy-migrate'):
             raise APISettingsError('命令必须是 get、save、test 或 models')
         raw = sys.stdin.read(65537) if operation != 'get' else ''
         if len(raw) > 65536:
@@ -154,6 +193,9 @@ def main():
             raise APISettingsError('请求必须是 JSON 对象')
         result = get_config() if operation == 'get' else {
             'save': save_api_config, 'test': test_connection, 'models': list_models,
+            'legacy-read': lambda _:legacy_read(),
+            'legacy-status': lambda _:{'configured': sorted(legacy_read())},
+            'legacy-save': legacy_save, 'legacy-migrate': lambda _:legacy_migrate(),
         }[operation](payload)
         status = 0
     except APISettingsError as exc:

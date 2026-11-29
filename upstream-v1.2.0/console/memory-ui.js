@@ -55,11 +55,13 @@
     el('memoryRestore').hidden = !ui.selected?.deleted;
     el('memoryRestore').disabled = waiting || !ui.selected?.deleted;
     el('memoryDelete').hidden = !!ui.selected?.deleted;
+    el('memoryBlockSender').hidden = !(/^qq:[1-9]\d{4,11}:group:[1-9]\d{4,11}$/.test(ui.scope?.account||'') && ui.selected?.origin === 'live' && /^[1-9]\d{4,11}$/.test(ui.selected?.sender_id||''));
+    el('memoryBlockSender').disabled = waiting || el('memoryBlockSender').hidden;
     el('memoryUndo').disabled = waiting || !ui.selected || ui.selected.undo_id == null;
     el('memoryPrevious').disabled = waiting || !ready() || ui.offset === 0;
     el('memoryNext').disabled = waiting || !ready() || ui.offset + ui.limit >= ui.total;
     el('memoryTopicsReload').disabled = waiting || !ready();
-    el('memoryDraftState').textContent = ui.busy ? '正在保存…' : dirty() ? '有未保存的修改' : '';
+    el('memoryDraftState').textContent = ui.busy ? '保存中…' : dirty() ? '未保存' : '';
     el('memoryLength').textContent = `${el('memoryText').value.length}/${el('memoryPinned').checked ? 800 : 8000} 字`;
     el('memoryLimitNote').textContent = el('memoryPinned').checked ? '最多固定 5 条，每条 800 字。' : '';
     el('memoryText').maxLength = el('memoryPinned').checked ? 800 : 8000;
@@ -67,9 +69,12 @@
 
   function renderEditor() {
     const row = ui.selected;
-    el('memoryText').value = row?.text || '';
-    el('memoryPinned').checked = !!row?.pinned;
+    const removed = !!row?.deleted && ui.status === 'active';
+    for (const id of ['memoryTextFields', 'memoryPinLabel', 'memoryLength', 'memoryLimitNote']) el(id).hidden = removed;
+    el('memoryText').value = removed ? '' : row?.text || '';
+    el('memoryPinned').checked = !removed && !!row?.pinned;
     el('memoryEntryMeta').textContent = ui.creating ? '新记忆'
+      : removed ? '该记忆已删除，可撤销本次操作，或在“已删除”中恢复。'
       : row ? [sourceText(row), dateText(row.at), row.edited ? '已修改' : '',
           row.deleted ? '已删除' : row.pinned ? '已固定' : ''].filter(Boolean).join(' · ')
         : '选择或新增一条记忆';
@@ -128,7 +133,7 @@
       return;
     }
     ui.loading = true;
-    el('memoryCount').textContent = '正在读取记忆…';
+    el('memoryCount').textContent = '读取中…';
     controls();
     const params = new URLSearchParams({...scopeBody(), query: ui.query, origin: ui.origin, status: ui.status, offset: String(ui.offset)});
     try {
@@ -163,7 +168,7 @@
     renderEditor(); renderList();
   }
   function scopeNote() {
-    el('memoryScopeNote').textContent = !ui.scope ? '暂无人设。' : !ready() ? '请先连接该用户的微信。' : '';
+    el('memoryScopeNote').textContent = !ui.scope ? '暂无人设。' : !ready() ? '请先登录该用户' : '';
     el('memoryOrigin').value = ui.origin;
   }
   async function loadScopes() {
@@ -224,7 +229,17 @@
       const result = await post('/api/memory/' + action, payload);
       if (!result.entry) throw new Error('保存结果缺少记录，请刷新核实。');
       ui.selected = result.entry; ui.creating = false;
+      // Apply the confirmed result immediately, even if the following list read fails.
+      const index = ui.items.findIndex(row => row.id === result.entry.id);
+      if (index >= 0) {
+        const row = result.entry;
+        const visible = (ui.status === 'all' || row.deleted === (ui.status === 'deleted'))
+          && (ui.origin === 'all' || row.origin === ui.origin) && (!ui.query || row.text.includes(ui.query));
+        if (visible) ui.items[index] = row;
+        else {ui.items.splice(index, 1); ui.total = Math.max(0, ui.total - 1);}
+      }
       renderEditor();
+      renderList();
       toast(success);
       await fetchRows();
     } catch (error) {
@@ -295,6 +310,12 @@
   el('memoryDelete').addEventListener('click', () => {
     if (!ui.selected || !mayDiscard() || !window.confirm('删除这条记录？删除后停止使用，可在“已删除”中恢复。')) return;
     mutate('change', {changes: {deleted: true}}, '记录已删除，可恢复');
+  });
+  el('memoryBlockSender').addEventListener('click', () => {
+    if (ui.busy || ui.loading || !ui.selected?.sender_id || !mayDiscard()) return;
+    const name = ui.selected.sender_name || '该成员';
+    if (!window.confirm(`屏蔽${name}（${ui.selected.sender_id}）？今后忽略其所有QQ消息，已有群聊记忆停用后可恢复。`)) return;
+    mutate('change', {changes: {deleted: true}, blockSender: true}, '已屏蔽该成员，旧群聊记忆已停用');
   });
   el('memoryRestore').addEventListener('click', () => {
     if (!ui.selected?.deleted || !mayDiscard()) return;

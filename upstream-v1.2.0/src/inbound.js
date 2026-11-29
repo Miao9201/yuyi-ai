@@ -22,6 +22,7 @@ import { CDN_BASE_URL } from './ilink.js';
 
 /** iLink 消息项类型：图片 = 2 */
 export const ITEM_IMAGE = 2;
+const MAX_IMAGE_BYTES = 20 * 1024 * 1024 + 16;
 
 /** 从一条消息里挑出所有「能下载」的图片项 */
 export function imageItemsOf(msg) {
@@ -83,9 +84,26 @@ export async function downloadInboundImage(item, { destDir, timeoutMs = 20000 } 
     `${CDN_BASE_URL}/download?encrypted_query_param=${encodeURIComponent(param)}`;
 
   const res = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
-  if (!res.ok) throw new Error(`CDN 下载失败 HTTP ${res.status}`);
-
-  let buf = Buffer.from(await res.arrayBuffer());
+  if (!res.ok || !res.body || Number(res.headers.get('content-length')) > MAX_IMAGE_BYTES) {
+    await res.body?.cancel();
+    throw new Error(res.ok ? '图片为空或超过体积上限' : 'CDN 下载失败 HTTP '+res.status);
+  }
+  const reader = res.body.getReader();
+  const chunks = [];
+  let size = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > MAX_IMAGE_BYTES) throw new Error('图片超过体积上限');
+      chunks.push(Buffer.from(value.buffer, value.byteOffset, value.byteLength));
+    }
+  } finally {
+    try { await reader.cancel(); } catch {}
+    reader.releaseLock();
+  }
+  let buf = Buffer.concat(chunks,size);
   if (media.aes_key) {
     buf = decryptAesEcb(buf, parseAesKey(media.aes_key));
   }

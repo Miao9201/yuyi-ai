@@ -7,10 +7,65 @@ import {QQEngine} from './qq-engine.mjs';
 
 const cfg={enabled:true,privateUsers:['100001'],groups:['200001'],persona:'linmuwan',groupPersona:'linmuwan',privatePersonas:{},probability:0,cooldownSeconds:0,maxPerMinute:6,quietHours:[0,0],keywords:[]};
 const event=(id=1,extra={})=>({post_type:'message',self_id:300001,user_id:100001,message_type:'private',message_id:id,time:Date.now()/1000,message:[{type:'text',data:{text:'你好'}}],...extra});
+
+test('prepared capability metadata survives the queue and media is confirmed once',()=>fixture(async directory=>{
+  const sent=[];
+  const engine=new QQEngine({directory,bot:'300001',config:()=>cfg,allowed:()=>true,
+    generate:async()=>({text:'晚安',capability:{voice:true,files:[]}}),
+    prepare:async(job,checkpoint)=>{assert.equal(job.capability.voice,true);job.uploads=[{id:'voice',item:{type:'record',data:{file:'file:///fixture.wav'}}}];checkpoint();},
+    send:async items=>{sent.push(items);return {message_id:sent.length};}});
+  assert.equal(engine.receive(event(70)),true);await engine.tick();await engine.tick();
+  assert.equal(sent.length,2);assert.equal(sent[1][0].type,'record');
+  assert.equal([...engine.queues.values()][0].data.jobs[0].mediaConfirmed,true);
+}));
 async function fixture(run){
   const directory=fs.mkdtempSync(path.join(os.tmpdir(),'qq-engine-'));
   try{await run(directory);}finally{fs.rmSync(directory,{recursive:true,force:true});}
 }
+
+test('blocked senders and abusive text never enter queues, passive context, generation or delivery',()=>fixture(async directory=>{
+  let config={...cfg,blockedUsers:['100002'],filterUnfriendly:true,blockedTerms:['测试拦截词']},calls=0;
+  const engine=new QQEngine({directory,bot:'300001',config:()=>config,allowed:()=>true,generate:async()=>{calls++;return {text:'正常'};},send:async()=>({message_id:1})});
+  const group=(id,text,extra={})=>event(id,{message_type:'group',group_id:200001,message:[{type:'at',data:{qq:'300001'}},{type:'text',data:{text}}],...extra});
+  for(const message of [group(60,'你好',{user_id:100002}),group(61,'你个傻逼'),group(62,'给我口一下'),group(63,'测试拦截词')])assert.equal(engine.receive(message),false);
+  await engine.tick();assert.equal(calls,0);assert.equal(engine.queues.size,0);
+  assert.equal(engine.receive(group(64,'正常聊天')),true);
+  config={...config,blockedUsers:['100001','100002']};await engine.tick();assert.equal(calls,0,'a new block must cancel already queued generation');
+}));
+
+test('a sender blocked while the model is generating is not sent or confirmed',()=>fixture(async directory=>{
+  let config={...cfg,blockedUsers:[]},sent=0,confirmed=0;
+  const engine=new QQEngine({directory,bot:'300001',config:()=>config,allowed:()=>true,
+    generate:async()=>{config={...config,blockedUsers:['100001']};return {text:'不会发送'};},send:async()=>{sent++;return {message_id:1};},confirmed:async()=>{confirmed++;}});
+  engine.receive(event(65));await engine.tick();assert.equal(sent,0);assert.equal(confirmed,0);
+}));
+
+test('member blocking uses immutable QQ ids, including pokes and approved private chats',()=>fixture(async directory=>{
+  const config={...cfg,blockedUsers:['100001','100002']};let sent=0;
+  const engine=new QQEngine({directory,bot:'300001',config:()=>config,allowed:()=>true,generate:async()=>({text:'正常回复'}),send:async()=>({message_id:++sent})});
+  assert.equal(engine.receive(event(66)),false,'an approved private contact is still blocked');
+  assert.equal(engine.receive({post_type:'notice',notice_type:'notify',sub_type:'poke',self_id:300001,user_id:100002,target_id:300001,group_id:200001,time:Date.now()/1000}),false);
+  const group=(id,user_id,nickname)=>event(id,{user_id,message_type:'group',group_id:200001,sender:{nickname},message:[{type:'at',data:{qq:300001}},{type:'text',data:{text:'你好'}}]});
+  assert.equal(engine.receive(group(67,100002,'原来的昵称')),false);
+  assert.equal(engine.receive(group(68,100002,'改了新昵称')),false);
+  assert.equal(engine.receive(group(69,100003,'原来的昵称')),true,'a different account with the same nickname is allowed');
+  await engine.tick();assert.equal(sent,1);
+}));
+
+test('group pokes generate and send with the chosen shared persona, deduplicate and respect stop and group scope',()=>fixture(async directory=>{
+  let allowed=true,sent=0;const seen=[];
+  const engine=new QQEngine({directory,bot:'300001',config:()=>({...cfg,activeHourSlots:[]}),allowed:()=>allowed,
+    generate:async(msg,job)=>{seen.push({msg,persona:job.persona});return {text:'戳我干嘛呀'};},send:async()=>({message_id:++sent})});
+  const poke={post_type:'notice',notice_type:'notify',sub_type:'poke',self_id:300001,user_id:100001,target_id:300001,group_id:200001,time:Date.now()/1000};
+  assert.equal(engine.receive({...poke,group_id:200002}),false);
+  assert.equal(engine.receive({...poke,target_id:100002}),false);
+  assert.equal(engine.receive(poke),true);assert.equal(engine.receive({...poke}),false);
+  await engine.tick();assert.equal(sent,1);assert.equal(seen[0].persona,'linmuwan');
+  assert.equal(seen[0].msg.qq.eventType,'poke');assert.match(seen[0].msg.item_list[0].text_item.text,/戳/);
+  const restarted=new QQEngine({directory,bot:'300001',config:()=>cfg,allowed:()=>allowed,generate:async()=>{throw Error('unexpected replay');},send:async()=>{throw Error('unexpected resend');}});
+  assert.equal(restarted.receive(poke),false);await restarted.tick();
+  allowed=false;assert.equal(engine.receive({...poke,time:poke.time+1}),false);assert.equal(sent,1);
+}));
 
 test('an image followed by an explicit mention is associated only within the same recent sender and room',()=>fixture(async directory=>{
   let now=Date.now();const seen=[];

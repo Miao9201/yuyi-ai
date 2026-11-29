@@ -32,9 +32,11 @@ def spawn_worker(env):
     import qq_runtime
     qq_runtime.start()
     folder=DATA/'qq';folder.mkdir(parents=True,exist_ok=True)
-    child_env={**env,'YUYI_QQ_MEDIA_ROOTS':json.dumps([str(qq_runtime.paths()['core']/'cache')])}
+    roots=[str(qq_runtime.paths()['core']/'cache')]
+    if os.environ.get('YUYI_SERVICE')=='1':roots+=['/app/.config/QQ']
+    child_env={**env,'YUYI_QQ_MEDIA_ROOTS':json.dumps(roots)}
     with (folder/'run.log').open('a',encoding='utf8') as log:
-        return subprocess.Popen([node_executable(),str(ROOT/'upstream-v1.2.0/qq-runtime.mjs')],cwd=ROOT/'upstream-v1.2.0',env=child_env,stdin=subprocess.DEVNULL,stdout=log,stderr=log,creationflags=subprocess.CREATE_NO_WINDOW)
+        return subprocess.Popen([node_executable(),str(ROOT/'upstream-v1.2.0/qq-runtime.mjs')],cwd=ROOT/'upstream-v1.2.0',env=child_env,stdin=subprocess.DEVNULL,stdout=log,stderr=log,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
 
 def error_state():
     file=DATA/'qq/state.json'

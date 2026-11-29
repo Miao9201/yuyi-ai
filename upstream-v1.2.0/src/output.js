@@ -149,6 +149,25 @@ function splitSentences(text) {
   return parts.length > 1 ? parts : [];
 }
 
+export function limitReplyChars(parts, limit) {
+  const result=[];
+  for (const part of parts) {
+    if (!limit) break;
+    const chars=Array.from(part);
+    if(chars.length>limit&&limit===1&&result.length)break;
+    const text=chars.length<=limit ? part : limit===1 ? chars[0] : chars.slice(0,limit-1).join('').trimEnd()+'…';
+    result.push(text);
+    limit-=Math.min(chars.length,limit);
+  }
+  return result;
+}
+
+export function splitReplyParagraphs(text, limit) {
+  const parts = text.trim().split(/(?:\r?\n[ \t]*){2,}/).map(part => part.trim()).filter(Boolean);
+  if (parts.length <= limit) return parts;
+  return [...parts.slice(0, limit - 1), parts.slice(limit - 1).join('\n\n')];
+}
+
 /**
  * 把一条长回复拆成若干条"像真人连续发出的"短消息。
  *

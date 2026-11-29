@@ -1,9 +1,9 @@
 {
-  "name": "yuyi-ai",
-  "version": "1.2.0",
+  "name": "ai-yuyi",
+  "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "语忆AI本地微信与QQ连接运行时",
+  "description": "语忆AI微信与QQ连接运行时",
   "scripts": {
     "start": "node src/index.js",
     "echo": "node src/index.js --mode=echo",

@@ -1,0 +1,52 @@
+services:
+  yuyi:
+    build:
+      context: ..
+      dockerfile: cloud/Dockerfile
+    restart: unless-stopped
+    environment:
+      YUYI_SERVICE: "1"
+      YUYI_CHAT_API_KEY_FILE: /run/secrets/chat_key
+      YUYI_ONEBOT_TOKEN_FILE: /run/secrets/onebot_token
+      YUYI_NAPCAT_WEBUI_TOKEN_FILE: /run/secrets/napcat_token
+      TZ: Asia/Shanghai
+    ports:
+      - "127.0.0.1:7788:7788"
+      - "127.0.0.1:6099:6099"
+    volumes:
+      - yuyi-data:/app/data
+      - yuyi-runtime:/app/upstream-v1.2.0/data
+      - yuyi-personas:/app/upstream-v1.2.0/personas
+      - yuyi-capabilities:/app/runtime/capabilities
+      - napcat-cache:/app/napcat/cache
+      - napcat-qq:/app/.config/QQ
+    secrets: [chat_key, onebot_token, napcat_token]
+  napcat:
+    image: mlikiowa/napcat-docker:v4.18.41
+    restart: unless-stopped
+    network_mode: service:yuyi
+    depends_on: [yuyi]
+    environment:
+      MODE: ws
+      WEBUI_TOKEN: ${NAPCAT_WEBUI_TOKEN:?Run cloud/setup.py first}
+      TZ: Asia/Shanghai
+    volumes:
+      - napcat-qq:/app/.config/QQ
+      - napcat-config:/app/napcat/config
+      - napcat-cache:/app/napcat/cache
+      - yuyi-data:/app/data:ro
+secrets:
+  chat_key:
+    file: ./secrets/chat-key.txt
+  onebot_token:
+    file: ./secrets/onebot-token.txt
+  napcat_token:
+    file: ./secrets/napcat-token.txt
+volumes:
+  yuyi-data:
+  yuyi-runtime:
+  yuyi-personas:
+  yuyi-capabilities:
+  napcat-qq:
+  napcat-config:
+  napcat-cache:

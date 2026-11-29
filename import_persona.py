@@ -10,7 +10,7 @@ import sys
 import tempfile
 import uuid
 from settings import DATA
-from companion_memory import Knowledge,clean_messages,collect_media
+from companion_memory import Knowledge,clean_messages,collect_media,reply_turn_stats
 
 
 def read_export(source):
@@ -63,7 +63,7 @@ def import_persona(body):
     try:
         k=Knowledge(stage/'memory.sqlite3')
         try:
-            style=k.import_records(rows,title,address,focus_year)
+            style=k.import_records(rows,title,address,focus_year,reply_turn_stats(messages,rows,target,owner,focus_year))
             style.update(target_name=title,self_name=address,focus_year=focus_year)
             k.db.execute('INSERT OR REPLACE INTO meta VALUES(?,?)',('style',json.dumps(style,ensure_ascii=False)))
             k.db.commit()

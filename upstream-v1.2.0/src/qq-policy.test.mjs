@@ -5,6 +5,23 @@ import {normalizeEvent,ReplyPolicy} from './qq-policy.mjs';
 const event=(extra={})=>({post_type:'message',message_type:'group',self_id:300001,user_id:100001,group_id:200001,message_id:123,time:1000,sender:{nickname:'群友甲'},message:[{type:'text',data:{text:'你觉得画画怎么样？'}}],...extra});
 const config={privateUsers:['100001'],groups:['200001'],probability:0.1,cooldownSeconds:5,maxPerMinute:6,keywords:['小语'],quietHours:[0,7]};
 
+test('poke notices targeting this bot are addressed events without requiring a message id',()=>{
+  const poke={post_type:'notice',notice_type:'notify',sub_type:'poke',self_id:300001,user_id:100001,target_id:300001,group_id:200001,time:1000};
+  const msg=normalizeEvent(poke,'300001');assert.ok(msg);assert.equal(msg.kind,'group');
+  assert.equal(msg.eventType,'poke');assert.equal(msg.sender,'100001');assert.equal(msg.mentioned,true);
+  assert.match(msg.text,/戳/);assert.deepEqual(msg.images,[]);
+  const policy=new ReplyPolicy(),cfg={...config,probability:0,activeHourSlots:[]};
+  assert.equal(policy.decide(msg,cfg,{now:1000000}).reply,true);
+  assert.equal(policy.decide(msg,{...cfg,groups:[]},{now:1000000}).reply,false);
+  policy.markSent(msg.scope,1000000);assert.equal(policy.decide(msg,cfg,{now:1001000}).reason,'cooldown');
+  assert.equal(normalizeEvent({...poke},'300001').key,msg.key);
+  assert.notEqual(normalizeEvent({...poke,user_id:100002},'300001').key,msg.key);
+  for(const change of [{target_id:100002},{self_id:300002},{user_id:300001},{group_id:0},{time:undefined},{sub_type:'profile_like'},{notice_type:'group_recall'}]){
+    assert.equal(normalizeEvent({...poke,...change},'300001'),null,JSON.stringify(change));
+  }
+  assert.equal(normalizeEvent({...poke,group_id:undefined},'300001').kind,'private');
+});
+
 test('QQ custom image stickers retain a real image source for the vision loader',()=>{
   const msg=normalizeEvent(event({message:[{type:'mface',data:{url:'https://gxh.vip.qq.com/fixture.gif',summary:'开心'}}]}),'300001');
   assert.equal(msg.images.length,1);assert.equal(msg.images[0].url,'https://gxh.vip.qq.com/fixture.gif');

@@ -8,12 +8,14 @@ import qq_settings as qq
 from settings import ROOT
 from companion_memory import Knowledge,media_options
 from persona import load_profile,Persona
+from qq_moderation import moderation_reason,enrich_scope
 
 
 class ImportedKnowledge(Knowledge):
     def __init__(self,file):
         self.db=sqlite3.connect(Path(file).resolve().as_uri()+'?mode=ro',uri=True,timeout=5)
         self.db.row_factory=sqlite3.Row
+        self.vector_scope=str(Path(file).resolve())
         try:
             # Shadow only this connection's reads, leaving the original database untouched.
             self.db.execute("CREATE TEMP VIEW memories AS SELECT * FROM main.memories WHERE origin='export'")
@@ -70,13 +72,19 @@ def context_for(request):
     scope['file'].parent.mkdir(parents=True,exist_ok=True)
     knowledge=Knowledge(scope['file'])
     try:
-        knowledge.remember_live(scope['owner'],request.get('history',[]),'群友' if scope['kind']=='group' else '用户')
-        memories=knowledge.search(question)
+        cfg=qq.load_config()
+        enrich_scope(knowledge,scope)
+        history=[j for j in request.get('history',[]) if not moderation_reason(j.get('sender',''),j.get('qqText',j.get('text','')),cfg)]
+        knowledge.remember_live(scope['owner'],history,'群友' if scope['kind']=='group' else '用户')
+        allowed=lambda row:not moderation_reason(row['sender_id'],row['text'],cfg)
+        memories=[m for m in knowledge.search(question) if allowed(m)]
         facts=role.facts() if scope['kind']=='private' else (
             f'【当前QQ群角色】姓名：{profile["name"]}。群成员都是普通群友，按各自昵称称呼。'
             '本轮优先于人设中的私聊关系和历史错误称呼：只沿用角色的性格与口语风格，'
             '不要使用宝宝、老公、老婆等恋爱称呼，也不把任何群友当作私聊恋人。')
-        parts=[facts,knowledge.fixed_context(),'【当前QQ会话已确认的对话记忆，不代表现实人物的真实经历】',*(m['text'] for m in memories)]
+        from knowledge_api import reference as knowledge_reference
+        from conversation_features import reference as loop_reference
+        parts=[facts,loop_reference(knowledge,scope['persona'],allowed),knowledge_reference(scope['file'],question,scope['kind']),knowledge.fixed_context(allowed),'【当前QQ会话已确认的对话记忆，不代表现实人物的真实经历】',*(m['text'] for m in memories)]
         if scope['kind']=='group':parts.append('当前是多人QQ群。请分清每位说话人，以群友身份自然接话，不把所有人当成私聊对象或恋人，不披露其他会话资料。')
         if profile.get('real_chat_knowledge'):
             folder=qq.DATA.parent/'private'/scope['persona']
@@ -90,8 +98,9 @@ def context_for(request):
                 finally:imported.close()
             catalog=folder/'media-catalog.json'
         else:catalog=qq.DATA/profile['media_catalog'] if profile.get('media_catalog') else None
-        result=media_options(question,request.get('history',[]),catalog) if catalog and catalog.exists() else {'candidates':[],'intent':None}
-        result.update(context='\n'.join(p for p in parts if p),suppressed_history_keys=knowledge.history_exclusions(),evidence=[{'origin':m['origin'],'at':m['at'],'source_ids':m['source_ids']} for m in memories])
+        result=media_options(question,history,catalog) if catalog and catalog.exists() else {'candidates':[],'intent':None}
+        blocked=[str(key) for row in knowledge.db.execute("SELECT sender_id,text,source_ids FROM memories WHERE origin='live'") if not allowed(row) for key in json.loads(row['source_ids'])]
+        result.update(context='\n'.join(p for p in parts if p),suppressed_history_keys=list(dict.fromkeys([*knowledge.history_exclusions(),*blocked])),evidence=[{'origin':m['origin'],'at':m['at'],'source_ids':m['source_ids']} for m in memories])
         return result
     finally:knowledge.close()
 

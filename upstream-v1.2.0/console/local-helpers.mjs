@@ -9,6 +9,8 @@ export function installationId(root) {
 export function localOperationTimeout(script, action) {
   if (script === 'import_persona.py' && action === 'import') return 600000;
   if (script === 'api_settings.py' && ['test', 'models'].includes(action)) return 315000;
+  if(script==='multimodal_service.py')return 180000;
+  if(script==='knowledge_api.py'&&action==='pick')return 600000;
   return 65000;
 }
 

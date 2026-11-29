@@ -2,14 +2,17 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {createHash} from 'node:crypto';
+import {createHash,randomBytes} from 'node:crypto';
 import {execFile} from 'node:child_process';
 import {setTimeout as delay} from 'node:timers/promises';
 import * as api from './src/ilink.js';
 import {uploadMedia,buildImageItem} from './src/media.js';
-import {resolveMedia,deliver} from './src/companion-media.mjs';
+import {resolveMedia,deliver,confirmedText} from './src/companion-media.mjs';
+import {MULTI_REPLY_LIMITS} from './src/config.js';
 import {prepareReply,companionConfig} from './src/companion-reply.mjs';
+import {diagnose} from './src/reply-diagnostics.mjs';
 import {accountContext} from './src/account-policy.mjs';
+import {capabilityReply,capability,capabilityFlags,sentVideoIds,taskId} from './src/multimodal-client.mjs';
 
 const ROOT=path.dirname(fileURLToPath(import.meta.url)), LOCAL=path.dirname(ROOT);
 function writeJson(file,value){
@@ -44,58 +47,97 @@ export class Queue {
   }
   receive(messages,cursor,persona='private_persona'){
     const seen=new Set(this.data.jobs.map(j=>j.key));
+    const hasArchive=fs.existsSync(this.file+'.archive');
+    let accepted=0;
     for(const m of messages){
       if(m.message_type!==1||m.from_user_id!==this.owner)continue;
       const key=String(m.message_id||createHash('sha256').update(JSON.stringify([m.from_user_id,m.create_time_ms,m.item_list])).digest('hex'));
-      if(seen.has(key))continue;seen.add(key);
+      if(seen.has(key)||(hasArchive&&fs.existsSync(this.archivePath(key))))continue;seen.add(key);
       this.data.jobs.push({key,msg:m,persona,phase:'queued',attempts:0,answer:'',at:Date.now()});
+      accepted++;
     }
-    if(cursor)this.data.cursor=cursor;
+    const cursorChanged=!!cursor&&cursor!==this.data.cursor;
+    if(cursorChanged)this.data.cursor=cursor;
     // The cursor and complete inbound batch are committed together before generation.
-    this.save();
+    if(accepted||cursorChanged)this.save();
+    return accepted;
+  }
+  archivePath(key){
+    const digest=createHash('sha256').update(key).digest('hex');
+    return path.join(this.file+'.archive',digest.slice(0,2),digest+'.json');
+  }
+  archiveCompleted(persona,keep=256){
+    const terminal=new Set(['sent','failed','cancelled','partial','uncertain']);
+    const finished=this.data.jobs.filter(job=>job.persona===persona&&terminal.has(job.phase)&&!job.historyPending);
+    // The caller has already submitted these turns to the memory store.
+    const old=finished.slice(0,Math.max(0,finished.length-keep));
+    const videoJobs=new Set(finished.filter(job=>job.capability?.video_ids?.length).slice(-200));
+    const keepConfirmed=new Set(finished.filter(job=>job.phase==='sent'||job.textConfirmed).slice(-24));
+    const archived=new Set();
+    for(const job of old){
+      if(videoJobs.has(job)||keepConfirmed.has(job))continue;
+      writeJson(this.archivePath(job.key),job);
+      archived.add(job);
+    }
+    if(!archived.size)return 0;
+    const previous=this.data.jobs;
+    this.data.jobs=previous.filter(job=>!archived.has(job));
+    try{this.save();}catch(error){this.data.jobs=previous;throw error;}
+    return archived.size;
   }
   next(){return this.data.jobs.find(j=>['queued','prepared'].includes(j.phase)&&!(j.retryAt>Date.now()));}
 }
 
 export function confirmedHistory(jobs,persona,excluded=[]){
   const blocked=new Set(excluded);
-  return jobs.filter(j=>(j.persona||'private_persona')===persona&&!blocked.has(j.key)&&(j.phase==='sent'||j.textConfirmed)).slice(-6).flatMap(j=>[{role:'user',content:(api.extractText(j.msg)||'[收到图片或其他媒体]')+(j.vision?'\n图片已识别：'+j.vision:'')},{role:'assistant',content:j.answer+(j.mediaConfirmed?'\n[已实际发送媒体]':'')}]);
+  return jobs.filter(j=>(j.persona||'private_persona')===persona&&!blocked.has(j.key)&&(j.phase==='sent'||j.textConfirmed)).slice(-6).flatMap(j=>[{role:'user',content:(api.extractText(j.msg)||'[收到图片或其他媒体]')+(j.vision?'\n图片已识别：'+j.vision:'')},{role:'assistant',content:confirmedText(j)+(j.mediaConfirmed?'\n[已实际发送媒体]':'')}]);
 }
 
-export async function processJob(queue,job,{generate,send,prepare,confirmed,allowed=()=>true,notice=()=>{}}){
+export async function processJob(queue,job,{generate,send,prepare,confirmed,allowed=()=>true,notice=()=>{},diagnostic=()=>{}}){
   if(!job||!allowed())return;
+  const trace=randomBytes(6).toString('hex');
+  const report=(stage,started)=>diagnostic(stage,{trace,ms:started===undefined?undefined:Date.now()-started});
   if(job.phase==='queued'){
+    const started=Date.now();report('generating');
     job.phase='generating';queue.save();notice('generating','已收到消息，正在回复',job);
     try{
       const generated=await generate(job.msg,job);
       if(typeof generated==='string')job.answer=generated;
-      else {job.answer=generated.text;job.media=generated.media||[];job.vision=generated.vision||'';job.memoryEvidence=generated.evidence||[];}
-      if(!job.answer?.trim()||job.answer.length>500)throw Error('回复为空或过长');
-      job.phase='prepared';job.error='';queue.save();
+      else {job.answer=generated.text;job.media=generated.media||[];job.vision=generated.vision||'';job.memoryEvidence=generated.evidence||[];if(generated.capability)job.capability=generated.capability;}
+      if(!job.answer?.trim()||job.answer.length>(job.capability?.kind==='videos'?2500:500))throw Error('回复为空或过长');
+      const bubbles=generated?.bubbles;
+      if(!job.capability?.voice && Array.isArray(bubbles) && bubbles.length>=2 && bubbles.length<=MULTI_REPLY_LIMITS.multiReplyMaxMessages &&
+        bubbles.every(part=>typeof part==='string'&&part.trim()) && bubbles.join('\n\n')===job.answer)job.textBubbles=bubbles;
+      job.phase='prepared';job.error='';queue.save();report('generated',started);
     }catch(e){
       job.attempts++;job.phase=job.attempts>=3?'failed':'queued';job.error=String(e.message).slice(0,180);
       job.retryAt=Date.now()+job.attempts*3000;queue.save();
+      report(/timeout|超时/i.test(String(e.message))?'model_timeout':'generation_failed',started);
       notice('api_error',job.phase==='failed'?'本轮生成连续失败，继续接收新消息':'模型暂时失败，稍后自动重试',job);return;
     }
   }
   if(!allowed())return;
   if(prepare){
-    try{await prepare(job,()=>queue.save());}
+    const started=Date.now();
+    try{await prepare(job,()=>queue.save());report('media_prepared',started);}
     catch(e){
+      report('media_failed',started);
       job.mediaAttempts=(job.mediaAttempts||0)+1;job.error=String(e.message).slice(0,160);job.retryAt=Date.now()+3000*job.mediaAttempts;
       if(job.mediaAttempts>=3)job.phase='failed';queue.save();notice('media_error','图片准备暂时失败，任务已保存；连续三次失败会停止本轮',job);return;
     }
   }
   if(!allowed())return;
+  const started=Date.now();report('sending');
   job.phase='sending';queue.save();notice('sending','正在通过微信接口发送',job);
   try{job.receipt=await send(job.answer,job.msg,job,()=>queue.save());}
   catch(e){
     job.phase=e.beforeSend?'prepared':job.textConfirmed?'partial':'uncertain';job.error=String(e.message).slice(0,180);queue.save();
+    report(e.beforeSend?'before_send':'send_uncertain',started);
     notice('needs_check','本轮接口发送未确认，不会重复发送；继续接收新消息',job);return;
   }
-  job.phase='sent';job.sentAt=Date.now();queue.save();
+  job.phase='sent';job.sentAt=Date.now();queue.save();report('sent',started);
   try{await confirmed(job);job.historyPending=false;}
-  catch{job.historyPending=true;}
+  catch{job.historyPending=true;report('history_failed');}
   queue.save();notice('listening','微信接口已确认发送，继续监听',job);
 }
 
@@ -120,7 +162,7 @@ async function login(notice,allowed){
     if(!qr.qrcode||!qr.qrcode_img_content)throw Error('微信未返回登录二维码');
     await python('ilink_bot.py',['--qr'],qr.qrcode_img_content);
     const expiresAt=Date.now()+150000,qrVersion=Date.now();
-    notice('awaiting_scan',process.env.WX_ILINK_ACCOUNT_ID?'请让这位朋友用自己的微信扫一扫，并确认连接':'请用日常聊天的大号微信扫一扫，并确认连接',{qr:true,qrVersion,expiresAt});
+    notice('awaiting_scan','请用自己的微信扫码，并在手机确认连接',{qr:true,qrVersion,expiresAt});
     while(allowed()&&Date.now()<expiresAt){
       await delay(2000);let s;
       try{s=await api.pollQrStatus(base,qr.qrcode);}catch{continue;}
@@ -142,8 +184,7 @@ async function login(notice,allowed){
 let errorStatusFile=null;
 async function main(){
   const scope=accountContext(LOCAL,process.env.WX_ILINK_ACCOUNT_ID||'',process.env.WX_ILINK_ACCOUNT_REVISION||'');
-  if(process.env.WX_ILINK_ACCOUNT_ID)process.env.WX_RUNTIME_DATA_DIR=path.join(scope.directory,'runtime');
-  else delete process.env.WX_RUNTIME_DATA_DIR;
+  delete process.env.WX_RUNTIME_DATA_DIR;
   const statusFile=path.join(scope.directory,'status.json');errorStatusFile=statusFile;
   const allowed=()=>{
     try{const c=JSON.parse(fs.readFileSync(path.join(LOCAL,'data','config.json'),'utf8'));return scope.active()&&c.enabled&&c.transport==='ilink'&&c.run_id===process.env.WX_COMPANION_RUN_ID&&!fs.existsSync(path.join(LOCAL,'data','stop'));}catch{return false;}
@@ -151,7 +192,7 @@ async function main(){
   const notice=(state,detail,job={})=>{
     writeJson(statusFile,{state,detail,at:Date.now()/1000,pid:process.pid,transport:'ilink',event:job.key||null,phase:job.phase||'',retries:job.attempts||0,qr:!!job.qr,qrVersion:job.qrVersion,expiresAt:job.expiresAt,runId:process.env.WX_COMPANION_RUN_ID,accountRevision:process.env.WX_ILINK_ACCOUNT_REVISION||''});
     if(state!=='listening')console.log(new Date().toISOString(),detail);
-    if(state==='listening'&&job.phase==='sent')console.log(new Date().toISOString(),'微信已确认回复：',job.answer);
+    if(state==='listening'&&job.phase==='sent')console.log(new Date().toISOString(),'微信已确认回复');
   };
   // Import without starting the original CLI's independent polling loop.
   process.argv.push('--desktop-transport','--mode=chat');
@@ -159,8 +200,6 @@ async function main(){
   const {loadConfig}=await import('./src/config.js');
   const {syncConfirmedHistory}=await import('./src/memory.js');
   const {saveScene,resetScene,createScene,analyzeTurn,recordUserTurn,recordReply}=await import('./src/scene.js');
-  const {MOODS}=await import('./src/emotion.js');
-  const originalTones=Object.fromEntries(Object.entries(MOODS).map(([key,mood])=>[key,mood.tone]));
   let cred=JSON.parse(await python('ilink_bot.py',['--credential-load'])||'null');
   if(!cred)cred=await login(notice,allowed);
   cred.baseUrl=trustedBase(cred.baseUrl);api.setBotAgent('YuYiAI/1.2.0');
@@ -172,7 +211,7 @@ async function main(){
   const roleJobs=persona=>queue.data.jobs.filter(j=>(j.persona||'private_persona')===persona);
   const historyExclusions=new Map();
   const history=persona=>confirmedHistory(queue.data.jobs,persona,historyExclusions.get(persona)||[]);
-  const liveHistory=persona=>roleJobs(persona).map(j=>({key:j.key,text:api.extractText(j.msg),answer:j.answer,vision:j.vision,phase:j.phase,at:j.at,textConfirmed:j.textConfirmed,media:j.media,mediaConfirmed:j.mediaConfirmed}));
+  const liveHistory=persona=>roleJobs(persona).map(j=>({key:j.key,text:api.extractText(j.msg),answer:confirmedText(j),vision:j.vision,phase:j.phase,at:j.at,textConfirmed:j.textConfirmed,media:j.media,mediaConfirmed:j.mediaConfirmed}));
   const modelUser=persona=>scope.modelUser(cred.userId,persona);
   const sync=async(persona=activePersona)=>{
     scope.assertPersona(persona);
@@ -184,18 +223,31 @@ async function main(){
   await sync();
   try{await api.notifyStart(cred.baseUrl,cred.token);}catch{}
   notice('listening','已连接微信 AI 会话，后台监听中；电脑微信无需前台');
-  const deps={allowed,notice,confirmed:job=>sync(job.persona||'private_persona'),
+  const deps={allowed,notice,diagnostic:(stage,row)=>diagnose('wechat',stage,row),confirmed:job=>sync(job.persona||'private_persona'),
     generate:async(msg,job)=>{
       const persona=job.persona||'private_persona';scope.assertPersona(persona);await sync(persona);
-      for(const [key,mood] of Object.entries(MOODS))mood.tone=persona==='private_persona'?'按她最近两年的真实表达范例接话，可以熟人式反问吐槽，不强行温柔、撒娇或擅加亲昵称呼，不编造现实行踪。':originalTones[key];
+      const direct=await capabilityReply(api.extractText(msg),{taskId:taskId(scope.memoryOwner(id),job.key),scope:scope.memoryOwner(id),exclude:sentVideoIds(roleJobs(persona),persona),call:(action,body)=>capability(action,body,allowed)});
+      if(direct.handled)return direct;
       state.cfg=companionConfig(loadConfig(),persona);
       const options=JSON.parse(await python('companion_memory.py',[],JSON.stringify({persona,text:api.extractText(msg)||'收到图片',owner:scope.memoryOwner(id),history:liveHistory(persona)})));
+      if(options.historyStored){
+        try{queue.archiveCompleted(persona);}catch{diagnose('wechat','archive_failed');}
+      }
+      options.capabilities=capabilityFlags();
       historyExclusions.set(persona,options.suppressed_history_keys||[]);await sync(persona);
       return prepareReply({state,msg,text:api.extractText(msg),uid:modelUser(persona),options,handle:handleWithDsh});
     },
     prepare:async(job,checkpoint)=>{
       scope.assertPersona(job.persona||'private_persona');
       job.uploads??=[];
+      for(const selected of job.capability?.files||[]){
+        if(selected.type!=='image'||job.uploads.some(u=>u.id===selected.id))continue;
+        const root=fs.realpathSync(path.join(LOCAL,'data/media-tasks')),file=fs.realpathSync(selected.file),relative=path.relative(root,file);
+        if(relative.startsWith('..')||path.isAbsolute(relative)||fs.statSync(file).size>20*1024*1024)throw Error('生成图片不在任务缓存中');
+        if(!allowed())return;
+        const uploaded=await uploadMedia(cred.baseUrl,cred.token,cred.userId,file,api.UPLOAD_MEDIA_TYPE.IMAGE);
+        job.uploads.push({id:selected.id,item:buildImageItem(uploaded.encryptQueryParam,uploaded.aesKeyHex,uploaded.cipherSize)});checkpoint();
+      }
       if(!job.media?.length)return;
       const catalogName=(job.persona||'private_persona')==='private_persona'?'media-catalog.json':`media-catalog-${job.persona}.json`;
       const privateCatalog=path.join(LOCAL,'private',job.persona||'private_persona','media-catalog.json');
@@ -224,12 +276,15 @@ async function main(){
     if(job){await processJob(queue,job,deps);continue;}
     try{
       const r=await api.getUpdates(cred.baseUrl,cred.token,queue.data.cursor,undefined,40000);
-      queue.receive(r.msgs||[],r.get_updates_buf,currentPersona());backoff=1000;
+      const received=queue.receive(r.msgs||[],r.get_updates_buf,currentPersona());
+      if(received)diagnose('wechat','received');
+      backoff=1000;
       notice('listening','已连接微信 AI 会话，后台监听中；电脑微信无需前台');
     }catch(e){
       if(api.isSessionExpired(e)){
-        await python('ilink_bot.py',['--credential-clear']);notice('auth_expired','微信授权已失效，请点击启动 / 重启重新扫码');return;
+        await python('ilink_bot.py',['--credential-clear']);notice('auth_expired','微信授权已失效，请在用户页点击“扫码登录”');return;
       }
+      diagnose('wechat','reconnecting');
       notice('reconnecting','微信连接暂时中断，正在重连');await delay(backoff);backoff=Math.min(30000,backoff*2);continue;
     }
   }

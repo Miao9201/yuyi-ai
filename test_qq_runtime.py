@@ -6,6 +6,65 @@ from unittest.mock import patch,Mock
 import qq_runtime as runtime
 
 class QQRuntimeTests(unittest.TestCase):
+    def test_verified_login_is_remembered_and_start_reuses_only_that_account(self):
+        with tempfile.TemporaryDirectory() as tmp,patch.object(runtime,'DATA',Path(tmp)),patch.object(runtime,'api') as api,patch.object(runtime,'paths',return_value={'shell':Path(tmp),'core':Path(tmp),'port':6099}),patch.object(runtime,'available',return_value=False),patch.object(runtime.subprocess,'Popen') as launch:
+            runtime.remember_login({'uin':'100002'})
+            api.assert_called_once_with('QQLogin/SetQuickLoginQQ',{'uin':'100002'})
+            runtime.remember_login({'uin':'100002'})
+            self.assertEqual(api.call_count,1)
+            launch.return_value.pid=1234;runtime.start()
+            self.assertEqual(launch.call_args.kwargs['env']['NAPCAT_QUICK_ACCOUNT'],'100002')
+            self.assertEqual(launch.call_args.kwargs['cwd'],Path(tmp))
+
+    def test_recovery_uses_saved_account_and_backs_off_across_process_calls(self):
+        with tempfile.TemporaryDirectory() as tmp,patch.object(runtime,'DATA',Path(tmp)),patch.object(runtime,'api') as api:
+            folder=Path(tmp)/'qq';folder.mkdir();(folder/'login-account.json').write_text('{"uin":"100002"}')
+            api.side_effect=lambda action,body=None: ['100001','100002'] if action.endswith('GetQuickLoginList') else (_ for _ in ()).throw(ValueError('rejected'))
+            self.assertFalse(runtime.recover_login({'loginPhase':'waiting_qrcode'}))
+            count=api.call_count
+            for _ in range(5):runtime.recover_login({'loginPhase':'waiting_qrcode'})
+            self.assertEqual(api.call_count,count)
+            self.assertIn(unittest.mock.call('QQLogin/SetQuickLogin',{'uin':'100002'}),api.call_args_list)
+
+    def test_recovery_never_guesses_an_account_or_interrupts_phone_confirmation(self):
+        with tempfile.TemporaryDirectory() as tmp,patch.object(runtime,'DATA',Path(tmp)),patch.object(runtime,'api') as api:
+            self.assertFalse(runtime.recover_login({'loginPhase':'waiting_qrcode'}));api.assert_not_called()
+            folder=Path(tmp)/'qq';folder.mkdir();(folder/'login-account.json').write_text('{"uin":"100002"}')
+            for phase in ('qrcode_scanned','initializing','reconnecting'):
+                self.assertTrue(runtime.recover_login({'loginPhase':phase}));api.assert_not_called()
+            api.return_value=['100001']
+            self.assertFalse(runtime.recover_login({'loginPhase':'waiting_qrcode'}))
+            self.assertFalse(any(c.args[0].endswith('SetQuickLogin') for c in api.call_args_list))
+
+    def test_recovery_limits_failed_attempts_and_success_resets_the_limit(self):
+        with tempfile.TemporaryDirectory() as tmp,patch.object(runtime,'DATA',Path(tmp)),patch.object(runtime,'api') as api,patch.object(runtime.time,'time',return_value=1000) as clock:
+            folder=Path(tmp)/'qq';folder.mkdir();(folder/'login-account.json').write_text('{"uin":"100002"}')
+            api.side_effect=lambda action,body=None: ['100002'] if action.endswith('GetQuickLoginList') else (_ for _ in ()).throw(ValueError('rejected'))
+            for now in (1000,1301,1602,1903):
+                clock.return_value=now;self.assertFalse(runtime.recover_login({'loginPhase':'waiting_qrcode'}))
+            self.assertEqual(sum(c.args[0].endswith('SetQuickLogin') for c in api.call_args_list),2)
+            runtime.remember_login({'uin':'100002'})
+            self.assertFalse((folder/'login-recovery.json').exists())
+            api.side_effect=lambda action,body=None: ['100002'] if action.endswith('GetQuickLoginList') else None
+            self.assertTrue(runtime.recover_login({'loginPhase':'waiting_qrcode'}))
+
+    def test_confirmed_offline_is_not_forced_through_quick_login(self):
+        with tempfile.TemporaryDirectory() as tmp,patch.object(runtime,'DATA',Path(tmp)),patch.object(runtime,'api') as api:
+            folder=Path(tmp)/'qq';folder.mkdir();(folder/'login-account.json').write_text('{"uin":"100002"}')
+            self.assertFalse(runtime.recover_login({'isOffline':True,'loginPhase':'waiting_qrcode'}));api.assert_not_called()
+
+    def test_qr_does_not_refresh_during_phone_confirmation(self):
+        with patch.object(runtime,'start'),patch.object(runtime,'paths',return_value={'port':6099}),patch.object(runtime,'available',return_value=True),patch.object(runtime,'api',return_value={'isLogin':False,'loginPhase':'qrcode_scanned','qrLoginAccepted':True}) as api:
+            result=runtime.qr()
+            self.assertTrue(result.get('waiting'))
+            api.assert_called_once_with('QQLogin/CheckLoginStatus')
+
+    def test_status_distinguishes_unknown_from_logged_out_and_phone_confirmation(self):
+        with tempfile.TemporaryDirectory() as tmp,patch.object(runtime,'DATA',Path(tmp)),patch.object(runtime,'paths',return_value={'port':6099}),patch.object(runtime,'available',return_value=True),patch.object(runtime,'api',side_effect=OSError('timeout')):
+            self.assertIsNone(runtime.status()['loggedIn'])
+        with tempfile.TemporaryDirectory() as tmp,patch.object(runtime,'DATA',Path(tmp)),patch.object(runtime,'paths',return_value={'port':6099}),patch.object(runtime,'available',return_value=True),patch.object(runtime,'api',return_value={'isLogin':False,'loginPhase':'qrcode_scanned','qrLoginAccepted':True}):
+            self.assertEqual(runtime.status()['detail'],'二维码已扫描，等待手机确认')
+
     def test_worker_liveness_checks_node_identity_and_creation_time(self):
         import subprocess,time
         process=subprocess.Popen([runtime.node_executable(),'-e','setInterval(()=>{},1000)'],creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))

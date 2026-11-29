@@ -3,6 +3,8 @@ import hashlib
 import ctypes
 from contextlib import contextmanager
 import json
+import os
+import re
 from pathlib import Path
 import secrets
 import socket
@@ -13,13 +15,16 @@ import urllib.request
 from urllib.parse import urlsplit
 from settings import DATA,atomic_write,protect
 from runtime_paths import node_executable
+from service_secrets import service_mode,secret
 
 def paths():
+    if service_mode():return {'core':Path(os.environ.get('YUYI_NAPCAT_ROOT','/app/napcat')),'port':int(os.environ.get('YUYI_NAPCAT_WEBUI_PORT','6099')),'shell':Path('/app/napcat')}
     try:meta=json.loads((DATA/'qq/runtime.json').read_text(encoding='utf8'))
     except (OSError,ValueError):raise ValueError('请先安装或选择 NapCat 独立运行目录') from None
     return {**meta,'shell':Path(meta['shell']),'core':Path(meta['core'])}
 
 def configure(shell):
+    if service_mode():raise ValueError('服务模式使用独立NapCat容器，无需选择Windows目录')
     root=Path(shell).resolve()
     cores=sorted(root.glob('versions/*/resources/app/napcat/napcat.mjs'))
     if not (root/'QQ.exe').is_file() or not (root/'NapCatWinBootMain.exe').is_file() or not cores:raise ValueError('这不是完整的 NapCat OneKey 独立目录')
@@ -42,16 +47,24 @@ def available(port):
 
 def start():
     meta=paths()
+    if service_mode():return {'started':False,'external':True}
     if available(meta['port']):return {'started':False}
     folder=DATA/'qq';folder.mkdir(parents=True,exist_ok=True)
     # OneKey's launcher takes only an optional QQ number, unlike Shell's launcher.
+    env=dict(os.environ)
+    account=remembered_account()
+    if account:env['NAPCAT_QUICK_ACCOUNT']=account
     with (folder/'napcat.log').open('a',encoding='utf8') as log:
-        process=subprocess.Popen([str(meta['shell']/'NapCatWinBootMain.exe')],cwd=meta['shell'],stdin=subprocess.DEVNULL,stdout=log,stderr=log,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
+        process=subprocess.Popen([str(meta['shell']/'NapCatWinBootMain.exe')],cwd=meta['shell'],env=env,stdin=subprocess.DEVNULL,stdout=log,stderr=log,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
     atomic_write(folder/'napcat-process.json',json.dumps({'pid':process.pid,'path':str(meta['shell']/'NapCatWinBootMain.exe'),'at':time.time()}).encode('utf8'))
     return {'started':True}
 
 @contextmanager
 def webui_lock():
+    if os.name!='nt':
+        from platform_utils import file_lock
+        with file_lock(DATA/'locks/qq-webui.lock'):yield
+        return
     kernel=ctypes.windll.kernel32;kernel.CreateMutexW.restype=ctypes.c_void_p
     name='Local\\YuYiQQWebUI_'+hashlib.sha256(str(DATA.resolve()).encode()).hexdigest()[:16]
     handle=kernel.CreateMutexW(None,False,name)
@@ -64,7 +77,8 @@ def webui_lock():
 
 
 def api(action,body=None):
-    meta=paths();token=protect((DATA/'qq/webui.dpapi').read_bytes(),True).decode('utf8')
+    meta=paths();token=secret('YUYI_NAPCAT_WEBUI_TOKEN') if service_mode() else protect((DATA/'qq/webui.dpapi').read_bytes(),True).decode('utf8')
+    if not token:raise ValueError('请配置NapCat WebUI的服务端Secret')
     opener=urllib.request.build_opener(urllib.request.ProxyHandler({}))
     def request(route,data,credential=None):
         headers={'Content-Type':'application/json'}
@@ -99,7 +113,45 @@ def api(action,body=None):
             # Only an explicit authentication rejection is safe to repeat.
             return request(action,body or {},authenticate())
 
+def remembered_account():
+    try:value=json.loads((DATA/'qq/login-account.json').read_text(encoding='utf8')).get('uin','')
+    except (OSError,ValueError):return ''
+    return value if isinstance(value,str) and re.fullmatch(r'[1-9]\d{4,11}',value) else ''
+
+def remember_login(info):
+    account=str(info.get('uin') or info.get('user_id') or '')
+    if not re.fullmatch(r'[1-9]\d{4,11}',account):return
+    if remembered_account()!=account:
+        api('QQLogin/SetQuickLoginQQ',{'uin':account})
+        atomic_write(DATA/'qq/login-account.json',json.dumps({'uin':account}).encode())
+    (DATA/'qq/login-recovery.json').unlink(missing_ok=True)
+
+def recover_login(login):
+    if login.get('loginPhase') in ('qrcode_scanned','initializing','reconnecting') or login.get('qrLoginAccepted'):return True
+    account=remembered_account()
+    if not account or login.get('isOffline'):return False
+    # Persist the attempt before calling QQ, so separate polling processes cannot retry together.
+    with webui_lock():
+        file=DATA/'qq/login-recovery.json'
+        try:state=json.loads(file.read_text(encoding='utf8'))
+        except (OSError,ValueError):state={}
+        if state.get('uin')!=account:state={}
+        now=time.time()
+        if state.get('retryAt',0)>now or state.get('attempts',0)>=2:
+            return bool(state.get('recovering') and now-state.get('at',0)<30)
+        accounts=api('QQLogin/GetQuickLoginList')
+        if not isinstance(accounts,list) or account not in [str(value) for value in accounts]:return False
+        state={'uin':account,'attempts':state.get('attempts',0)+1,'at':now,'retryAt':now+300,'recovering':True}
+        atomic_write(file,json.dumps(state).encode())
+        try:api('QQLogin/SetQuickLogin',{'uin':account})
+        except Exception:
+            state['recovering']=False;atomic_write(file,json.dumps(state).encode());return False
+        return True
+
 def worker_alive(worker):
+    if service_mode():
+        from capability_admin import alive
+        return alive(worker.get('pid'))
     from ctypes import wintypes
     pid=worker.get('pid')
     if type(pid) is not int or not 0<pid<2**32:return False
@@ -131,8 +183,13 @@ def status():
         if result['loggedIn']:
             info=api('QQLogin/GetQQLoginInfo');bot=str(info.get('uin') or info.get('user_id') or '')
             result.update(bot=bot,nickname=str(info.get('nick') or info.get('nickname') or bot)[:80],detail='QQ已登录')
-        else:result['detail']='请扫码并在手机确认登录'
-    except Exception:result['detail']='QQ本机接口暂时不可用'
+            try:remember_login(info)
+            except Exception:pass
+        elif login.get('isOffline'):result['detail']='QQ登录已失效，需要重新扫码确认'
+        elif login.get('loginPhase')=='qrcode_scanned':result['detail']='二维码已扫描，等待手机确认'
+        elif login.get('loginPhase') in ('initializing','reconnecting') or login.get('qrLoginAccepted'):result['detail']='正在恢复QQ连接，请稍候'
+        else:result['detail']='需扫码确认；成功后会记住本机登录'
+    except Exception:result.update(loggedIn=None,detail='QQ连接状态暂不可用，请稍后刷新')
     try:
         worker=json.loads((DATA/'qq/state.json').read_text(encoding='utf8'))
         cfg=json.loads((DATA/'config.json').read_text(encoding='utf8'))
@@ -154,6 +211,7 @@ def qr():
     while not available(paths()['port']) and time.monotonic()<deadline:time.sleep(.5)
     login=api('QQLogin/CheckLoginStatus')
     if login.get('isLogin'):return {'loggedIn':True}
+    if recover_login(login):return {'waiting':True,'detail':'正在恢复QQ登录或等待手机确认，请稍候'}
     url=(api('QQLogin/RefreshQRcode') or {}).get('qrcodeurl')
     if not isinstance(url,str) or not url.startswith('https://') or len(url)>8192:raise ValueError('QQ二维码尚未就绪，请稍后重试')
     sys.path.insert(0,str(DATA.parent/'runtime'));import qrcode
@@ -164,7 +222,9 @@ def qr():
 def prepare():
     from qq_settings import connection_settings
     login=api('QQLogin/CheckLoginStatus')
-    if not login.get('isLogin'):return {'ready':False}
+    if not login.get('isLogin'):return {'ready':False,'recovering':recover_login(login)}
+    try:remember_login(api('QQLogin/GetQQLoginInfo'))
+    except Exception:pass
     connection=connection_settings();url=urlsplit(connection['url'])
     config=api('OB11Config/GetConfig');network=config.setdefault('network',{})
     desired={'name':'yuyi-ai','enable':True,'host':'127.0.0.1','port':url.port,'messagePostFormat':'array','reportSelfMessage':False,'token':connection['token'],'enableForcePushEvent':True,'debug':False,'heartInterval':30000}

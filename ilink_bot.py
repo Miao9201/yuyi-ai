@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 from settings import ROOT,DATA,protect,load_key,load_config
 from runtime_paths import node_executable
-from account_store import account_dir,save_credential,load_credential,load_accounts,assert_current_worker,registry_lock
+from account_store import account_dir,save_credential,load_credential,assert_current_worker,registry_lock,consume_connect_request
 
 AUTH=DATA/'ilink-auth.dpapi'
 
@@ -49,11 +49,11 @@ class WorkerPool:
     def error(self,ident,revision):
         self.retry[ident]=(revision,time.monotonic()+10)
         try:self.on_error(ident,revision)
-        except Exception:pass  # A full/unwritable disk must not stop healthy accounts.
+        except Exception:pass  # Status write failures must not disable connection recovery.
 
-    def reconcile(self,rows,primary_enabled=True):
+    def reconcile(self,rows=(),primary_enabled=True):
+        # Ignore legacy registry rows: only the local user's connection may run.
         desired={'':{'revision':''}} if primary_enabled else {}
-        desired.update({r['id']:r for r in rows if r['enabled']})
         for ident,child in list(self.children.items()):
             row=desired.get(ident);proc=child['proc']
             revision=row['revision'] if row else child['revision'];retry=self.retry.get(ident)
@@ -74,6 +74,11 @@ class WorkerPool:
             if retry and retry[0]==revision and time.monotonic()<retry[1]:continue
             try:self.children[ident]={'revision':revision,'proc':self.spawn(ident,revision)}
             except Exception:self.error(ident,revision)
+
+    def reconnect(self):
+        child=self.children.pop('',None)
+        if child:stop_child(child['proc'])
+        self.retry.pop('',None);self.blocked.pop('',None)
 
     def close(self):
         for ident,child in self.children.items():
@@ -116,7 +121,7 @@ def main():
             except (OSError,ValueError):return {}
         def on_error(ident,revision):
             folder=account_dir(ident);folder.mkdir(parents=True,exist_ok=True)
-            payload={'state':'error','detail':'此账号工作进程暂时不可用，10 秒后重试；其他账号继续运行','at':time.time(),'accountRevision':revision,'runId':run_id}
+            payload={'state':'error','detail':'微信连接暂时不可用，10 秒后重试','at':time.time(),'accountRevision':revision,'runId':run_id}
             tmp=folder/'status.supervisor.tmp';tmp.write_text(json.dumps(payload,ensure_ascii=False),encoding='utf8');tmp.replace(folder/'status.json')
         pool=WorkerPool(spawn,status,on_error)
         import qq_settings
@@ -127,7 +132,8 @@ def main():
             now=load_config()
             if (DATA/'stop').exists() or not now.get('enabled') or now.get('run_id')!=run_id:break
             platforms=platform_config(platforms)
-            pool.reconcile(load_accounts() if platforms['wechatEnabled'] else [],primary_enabled=platforms['wechatEnabled'])
+            if consume_connect_request():pool.reconnect()
+            pool.reconcile(primary_enabled=platforms['wechatEnabled'])
             qq_worker.reconcile(platforms['enabled']);time.sleep(.5)
     finally:
         if qq_worker:qq_worker.close()

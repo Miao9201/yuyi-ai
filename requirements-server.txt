@@ -1,0 +1,5 @@
+Pillow==11.3.0
+numpy==2.2.6
+jieba==0.42.1
+qrcode==8.2
+cryptography==46.0.3

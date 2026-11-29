@@ -3,7 +3,7 @@ import hashlib
 import json
 import re
 import sys
-from account_store import load_accounts,load_credential,GUEST_PERSONAS
+from account_store import load_credential
 from companion_memory import Knowledge,memory_path
 from memory_editing import MemoryConflict
 from settings import DATA
@@ -18,7 +18,6 @@ def scopes():
     for name in sorted(names):
         profile=load_profile(name)
         rows.append({'account':'','persona':name,'personaName':profile['name'],'label':'我 · '+profile['name'],'ready':connected or bool(profile.get('real_chat_knowledge'))})
-    rows.extend({'account':a['id'],'persona':a['persona'],'personaName':GUEST_PERSONAS[a['persona']],'label':a['label']+' · '+GUEST_PERSONAS[a['persona']],'ready':bool(load_credential(a['id']))} for a in load_accounts())
     from qq_context import scopes as qq_scopes
     try:rows.extend(qq_scopes())
     except (OSError,ValueError):pass # A damaged QQ setting must not hide WeChat memories.
@@ -34,9 +33,9 @@ def resolve_scope(account,persona):
     if not match:raise ValueError('该用户不能访问这个人设的记忆')
     if not match['ready']:raise ValueError('这位用户尚未扫码连接，暂时没有独立记忆库')
     cred=load_credential(account);user=cred['userId'] if cred else ''
-    ident=hashlib.sha256(user.encode()).hexdigest()[:16];owner=('account:'+account+'::' if account else '')+ident
-    directory=DATA/'accounts'/account/'runtime' if account else DATA.parent/'upstream-v1.2.0/data'
-    uid=('account:'+account+'::' if account else '')+user+'::'+persona
+    ident=hashlib.sha256(user.encode()).hexdigest()[:16];owner=ident
+    directory=DATA.parent/'upstream-v1.2.0/data'
+    uid=user+'::'+persona
     return {'file':memory_path(persona,owner,data=DATA),'label':match['label'],'directory':directory,'uid':uid}
 
 
@@ -53,9 +52,20 @@ def execute(action,body):
         raise ValueError('这里只管理 AI 对话和手动补充')
     scope['file'].parent.mkdir(parents=True,exist_ok=True);knowledge=Knowledge(scope['file'])
     try:
+        if scope.get('owner','').startswith('qq:'):
+            from qq_moderation import enrich_scope
+            enrich_scope(knowledge,scope)
         if action=='list':return {**knowledge.editor_list(kind,query=body.get('query',''),origin=body.get('origin','all'),status=body.get('status','active'),offset=body.get('offset',0),limit=20,local_only=True),'label':scope['label']}
         if action in ('change','undo') and knowledge.editor_row(kind,body.get('id'))['origin'] not in ('live','manual'):
             raise ValueError('导入资料不在记忆管理中编辑')
+        if body.get('blockSender'):
+            if body['blockSender'] is not True or action!='change' or scope.get('kind')!='group' or body.get('changes')!={'deleted':True}:raise ValueError('只能从QQ群的对话记忆屏蔽成员')
+            current=knowledge.editor_row(kind,body.get('id'))
+            if type(body.get('revision')) is not int or body['revision']!=current['revision']:raise MemoryConflict('这条记忆已被更新，请刷新后重试')
+            if current['origin']!='live' or not current.get('sender_id'):raise ValueError('这条记录缺少可核对的QQ发送者，请在用户页手动填写QQ号')
+            from qq_moderation import block_user
+            count=block_user(current['sender_id'])
+            return {'entry':knowledge.editor_row(kind,current['id']),'blocked':current['sender_id'],'suppressed':count}
         if action=='add':row=knowledge.editor_add(body.get('text'),body.get('pinned',False))
         elif action=='change':row=knowledge.editor_change(kind,body.get('id'),body.get('revision'),body.get('changes'))
         elif action=='undo':row=knowledge.editor_undo(kind,body.get('id'),body.get('revision'),body.get('audit_id'))

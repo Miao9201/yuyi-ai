@@ -2,7 +2,7 @@
   'use strict';
   const el=id=>document.getElementById(id);
   let loaded=false,busy=false,rolesByName=new Map(),loadVersion=0;
-  const saveIds=['qqSaveUsers','qqSaveParameters','wechatSave','qqPersonaSave','qqHoursAll','qqHoursNone'];
+  const saveIds=['qqSaveUsers','qqSaveParameters','wechatEnabled','qqPersonaSave','qqHoursAll','qqHoursNone'];
   for(const id of saveIds)el(id).disabled=true;
   const list=value=>value.split(/[\s,，;；]+/).filter(Boolean);
   let hours=new Set(),drag=null;
@@ -47,10 +47,14 @@
   function fields(config){
     el('qqEnabled').checked=config.enabled;
     el('qqPrivateUsers').value=config.privateUsers.join('\n');el('qqGroups').value=config.groups.join('\n');
+    el('qqBlockedUsers').value=(config.blockedUsers||[]).join('\n');
+    el('qqFilterUnfriendly').checked=config.filterUnfriendly!==false;el('qqBlockedTerms').value=(config.blockedTerms||[]).join('，');
+    el('qqSemanticModeration').checked=config.semanticModeration!==false;
+    el('qqModerationAction').value=config.moderationAction||'silent';el('qqModerationReply').value=config.moderationReply||'别拿这种话来骚扰我。';filterMode();
     el('qqPersona').value=config.persona;el('qqGroupPersona').value=config.groupPersona;
     el('qqGroupSeparate').checked=!(config.groupFollowsDefault??config.persona===config.groupPersona);
     groupMode();
-    el('personaQQStatus').textContent='已保存的默认：'+(rolesByName.get(config.persona)?.title||config.persona);
+    el('personaQQStatus').textContent='当前人设：'+(rolesByName.get(config.persona)?.title||config.persona);
     if(typeof state!=='undefined'){state.qqPersonaConfig=config;if(typeof renderPersonaList==='function')renderPersonaList();}
     el('qqProbability').value=Math.round(config.probability*100);el('qqCooldown').value=config.cooldownSeconds;
     el('qqMaxPerMinute').value=config.maxPerMinute;el('qqKeywords').value=config.keywords.join('，');
@@ -78,18 +82,18 @@
       const [global,settings]=await Promise.all([api('/api/state'),api('/api/qq/config')]),data=global.qq||{},worker=data.worker;
       if(typeof state!=='undefined'&&state.serviceUnavailable&&typeof loadState==='function')await loadState();
       const identity=data.loggedIn?(data.nickname||data.bot)+' ('+data.bot+')':'未登录';
-      const detail=!settings.config.enabled?'未启用':!global.enabled?'已停止回复':!data.loggedIn?(data.detail||'请扫码并在手机确认登录'):worker?.detail||data.detail;
+      const detail=!settings.config.enabled?'未启用':!global.enabled?'已停止':!data.loggedIn?(data.detail||'请扫码并在手机确认登录'):worker?.state==='listening'?'已连接':worker?.state==='generating'?'回复中':worker?.state==='reconnecting'?'重连中':worker?.detail||data.detail;
       const title=name=>[...el('qqPersona').options].find(o=>o.value===name)?.textContent||name;
-      el('qqOverview').textContent=!settings.config.enabled?'未启用':!global.enabled?'已停止':data.loggedIn?(worker?.state==='listening'?'已连接':worker?.state==='generating'?'正在回复':'连接中'):'待登录';
-      el('qqOverviewAccount').textContent=data.loggedIn?(data.nickname||'已登录QQ'):'未登录';
+      const loginState=data.loggedIn===null?'状态未知':data.loginPhase==='qrcode_scanned'?'等待确认':['initializing','reconnecting'].includes(data.loginPhase)?'登录中':'待扫码';
+      el('qqOverview').textContent=!settings.config.enabled?'未启用':!global.enabled?'已停止':data.loggedIn?(worker?.state==='listening'?'已连接':worker?.state==='generating'?'回复中':'连接中'):loginState;
+      el('qqOverviewAccount').textContent=data.loggedIn?(data.nickname||'QQ用户')+(data.bot?'（'+data.bot+'）':''):data.loggedIn===null?'状态未知':'未登录';
       el('qqOverviewPersona').textContent=title(settings.config.persona);
-      el('qqOverviewGroup').textContent=(settings.config.groupFollowsDefault??settings.config.persona===settings.config.groupPersona)?'跟随默认':title(settings.config.groupPersona)+'（单独指定）';
+      el('qqOverviewGroup').textContent=(settings.config.groupFollowsDefault??settings.config.persona===settings.config.groupPersona)?'跟随私聊':title(settings.config.groupPersona)+'（单独指定）';
       el('qqOverviewScope').textContent='私聊 '+settings.config.privateUsers.length+' 个 · 群聊 '+settings.config.groups.length+' 个';
-      el('qqOverviewDetails').textContent=(data.bot?'QQ号：'+data.bot+'\n':'')+detail;
-      el('qqUserPersonas').textContent='QQ默认：'+title(settings.config.persona)+'；群聊：'+((settings.config.groupFollowsDefault??settings.config.persona===settings.config.groupPersona)?'跟随默认':title(settings.config.groupPersona));
+      el('qqUserPersonas').textContent='私聊：'+title(settings.config.persona)+'；群聊：'+((settings.config.groupFollowsDefault??settings.config.persona===settings.config.groupPersona)?'跟随私聊':title(settings.config.groupPersona));
       el('qqStatus').textContent=detail+(data.loggedIn?' · '+identity:'');
       if(data.loggedIn)el('qqQrPanel').hidden=true;
-    }catch{if(typeof markServiceUnavailable==='function')markServiceUnavailable();el('qqOverview').textContent='QQ · 状态暂不可用';el('qqStatus').textContent='状态暂不可用，请刷新';}
+    }catch{if(typeof markServiceUnavailable==='function')markServiceUnavailable();el('qqOverview').textContent='状态未知';el('qqStatus').textContent='状态未知，请刷新';}
   }
   async function action(button,task){
     if(busy)return;busy=true;button.disabled=true;++loadVersion;
@@ -97,24 +101,59 @@
   }
   el('qqSaveUsers').onclick=()=>action(el('qqSaveUsers'),async()=>{
     await post('/api/qq/config',{enabled:el('qqEnabled').checked,
-      privateUsers:list(el('qqPrivateUsers').value),groups:list(el('qqGroups').value)});
+      privateUsers:list(el('qqPrivateUsers').value),groups:list(el('qqGroups').value),blockedUsers:list(el('qqBlockedUsers').value)});
     toast('已保存平台和回复对象');await status();
   });
   el('qqSaveParameters').onclick=()=>action(el('qqSaveParameters'),async()=>{
-    await post('/api/qq/config',{probability:Number(el('qqProbability').value)/100,cooldownSeconds:Number(el('qqCooldown').value),maxPerMinute:Number(el('qqMaxPerMinute').value),keywords:list(el('qqKeywords').value),activeHourSlots:[...hours].sort((a,b)=>a-b),emotionAware:el('qqEmotionAware').checked,replyOptions:{visionEnabled:el('qqVisionEnabled').checked,sceneEnabled:el('qqSceneEnabled').checked,emotionEnabled:el('qqEmotionEnabled').checked}});
+    const number=(id,min,max,message,integer=false)=>{
+      const input=el(id),value=Number(input.value);
+      const valid=input.value.trim()!==''&&Number.isFinite(value)&&value>=min&&value<=max&&(!integer||Number.isInteger(value));
+      input.setAttribute('aria-invalid',String(!valid));
+      if(!valid){input.focus();throw Error(message);}
+      return value;
+    };
+    const probability=number('qqProbability',0,100,'普通消息接话概率应为0%到100%')/100;
+    const cooldownSeconds=number('qqCooldown',0,300,'回复间隔应为0到300秒');
+    const maxPerMinute=number('qqMaxPerMinute',1,60,'每分钟最多回复应为1到60的整数',true);
+    const moderationReply=el('qqModerationReply').value.trim();
+    if(!moderationReply||moderationReply.length>300)throw Error('自定义回复正文应为1到300字');
+    await post('/api/qq/config',{probability,cooldownSeconds,maxPerMinute,keywords:list(el('qqKeywords').value),blockedTerms:list(el('qqBlockedTerms').value),filterUnfriendly:el('qqFilterUnfriendly').checked,semanticModeration:el('qqSemanticModeration').checked,moderationAction:el('qqModerationAction').value,moderationReply,activeHourSlots:[...hours].sort((a,b)=>a-b),emotionAware:el('qqEmotionAware').checked,replyOptions:{visionEnabled:el('qqVisionEnabled').checked,sceneEnabled:el('qqSceneEnabled').checked,emotionEnabled:el('qqEmotionEnabled').checked}});
     el('qqHoursLegacy').hidden=true;
     toast('已保存QQ接话参数');
   });
+  for(const id of ['qqProbability','qqCooldown','qqMaxPerMinute'])el(id).oninput=()=>el(id).setAttribute('aria-invalid','false');
+  function filterMode(){
+    const enabled=el('qqFilterUnfriendly').checked,reply=el('qqModerationAction').value==='reply';
+    el('qqSemanticModeration').disabled=!enabled;el('qqModerationAction').disabled=!enabled;
+    el('qqModerationReplyBlock').hidden=!reply;el('qqModerationReply').disabled=!enabled;
+    el('qqModerationPreview').textContent=enabled&&reply?'回复预览：群友昵称，'+el('qqModerationReply').value:'违规内容不参与普通聊天、不写入记忆。';
+  }
+  el('qqModerationReply').oninput=filterMode;el('qqModerationAction').onchange=filterMode;el('qqFilterUnfriendly').onchange=filterMode;
   el('qqConfigure').onclick=()=>action(el('qqConfigure'),async()=>{
     await post('/api/qq/configure',{shell:el('qqShellPath').value.trim()});toast('QQ运行目录已保存');await status();
   });
   el('qqLogin').onclick=()=>action(el('qqLogin'),async()=>{
-    el('qqStatus').textContent='正在生成二维码…';const result=await post('/api/qq/login',{});
-    if(!result.loggedIn){el('qqQrImage').src='/api/qq/qr?v='+Date.now();el('qqQrPanel').hidden=false;}
+    el('qqStatus').textContent='登录中…';const result=await post('/api/qq/login',{});
+    if(result.ready){el('qqQrImage').src='/api/qq/qr?v='+Date.now();el('qqQrPanel').hidden=false;}
+    else el('qqQrPanel').hidden=true;
+    if(result.waiting)toast(result.detail||'正在恢复登录，请稍候');
     await status();
   });
   el('qqRefresh').onclick=()=>action(el('qqRefresh'),async()=>{await load();await status();});
-  el('wechatSave').onclick=()=>action(el('wechatSave'),async()=>{await post('/api/wechat/config',{enabled:el('wechatEnabled').checked});toast('已保存微信开关');});
+  el('wechatEnabled').onchange=()=>{
+    const input=el('wechatEnabled');
+    if(!loaded||input.disabled)return;
+    const enabled=input.checked;
+    if(busy){input.checked=!enabled;return;}
+    return action(input,async()=>{
+      try{
+        await post('/api/wechat/config',{enabled});
+        input.checked=enabled;
+        if(typeof loadState==='function')await loadState();
+        toast(enabled?'已启用微信回复':'已停用微信回复');
+      }catch(error){input.checked=!enabled;throw error;}
+    });
+  };
   function groupMode(){
     if(rolesByName.get(el('qqPersona').value)?.isPrivate)el('qqGroupSeparate').checked=true;
     el('qqGroupBlock').hidden=!el('qqGroupSeparate').checked;
@@ -124,7 +163,7 @@
   el('qqPersonaSave').onclick=()=>action(el('qqPersonaSave'),async()=>{
     groupMode();
     await post('/api/qq/config',{persona:el('qqPersona').value,groupPersona:el('qqGroupSeparate').checked?el('qqGroupPersona').value:el('qqPersona').value,groupFollowsDefault:!el('qqGroupSeparate').checked});
-    await load();await status();if(typeof loadPersonas==='function')await loadPersonas(undefined,true);toast('已保存QQ默认人设');
+    await load();await status();if(typeof loadPersonas==='function')await loadPersonas(undefined,true);toast('已保存QQ人设');
   });
   async function visible(){
     if(['#accounts','#config','#overview','#personas',''].includes(location.hash)){
@@ -133,5 +172,5 @@
   }
   window.addEventListener('hashchange',visible);visible();
   window.addEventListener('personaschange',()=>{loaded=false;if(location.hash==='#personas')visible();});
-  setInterval(()=>{if(['#accounts','#overview',''].includes(location.hash))status();},7000);
+  pollUi(status,7000,()=>['#accounts','#overview',''].includes(location.hash));
 })();

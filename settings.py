@@ -1,3 +1,4 @@
+import os
 import ctypes
 from ctypes import wintypes
 import json
@@ -21,6 +22,9 @@ class Blob(ctypes.Structure):
 
 
 def protect(data, decrypt=False):
+    if os.name!='nt':
+        from service_secrets import crypt
+        return crypt(data,decrypt)
     buf = ctypes.create_string_buffer(data)
     src = Blob(len(data),ctypes.cast(buf,ctypes.POINTER(ctypes.c_ubyte)))
     dst = Blob()
@@ -38,6 +42,9 @@ def protect(data, decrypt=False):
 
 
 def load_key():
+    if os.environ.get('YUYI_SERVICE')=='1':
+        from service_secrets import secret
+        if secret('YUYI_CHAT_API_KEY'):return secret('YUYI_CHAT_API_KEY')
     return protect(KEYFILE.read_bytes(),True).decode('utf-8') if KEYFILE.exists() else ''
 
 

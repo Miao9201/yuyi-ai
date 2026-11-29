@@ -2,6 +2,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {prepareReply,companionConfig} from './companion-reply.mjs';
 
+test('current capability context describes real link sharing independently of stored media',async()=>{
+  await prepareReply({state:{},msg:{},text:'能推荐视频吗',uid:'fixture',options:{capabilities:{videos:true},candidates:[]},handle:async state=>{
+    assert.match(state.desktopStyleContext,/真实视频链接/);assert.match(state.desktopStyleContext,/不需要本地存有视频/);
+    await state.desktopTransport.sendBubbles('fixture',['可以给你找热门链接']);
+  }});
+});
+
 test('a bare QQ mention with no actual image cannot invent a loading failure',async()=>{
   const result=await prepareReply({state:{},msg:{qq:{kind:'group',mentioned:true,text:'',images:[]},item_list:[]},text:'群友: ',uid:'qq:fixture',options:{candidates:[]},handle:async()=>{throw Error('empty mention should not need model generation');}});
   assert.equal(result.text,'在呢');assert.equal(result.vision,'');assert.deepEqual(result.media,[]);

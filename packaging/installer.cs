@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.IO.Compression;
@@ -7,7 +8,7 @@ using System.Windows.Forms;
 
 [assembly: AssemblyTitle("语忆AI安装程序")]
 [assembly: AssemblyProduct("语忆AI")]
-[assembly: AssemblyVersion("1.2.0.0")]
+[assembly: AssemblyVersion("1.3.0.0")]
 
 internal static class Installer
 {
@@ -19,6 +20,68 @@ internal static class Installer
             p.StartsWith("upstream-v1.2.0/data/") || p.StartsWith("upstream-v1.2.0/private/") ||
             p.StartsWith("upstream-v1.2.0/personas/") ||
             p == "settings.json" || p == "config.json" || p.EndsWith("/.env");
+    }
+
+    private sealed class InstalledFile
+    {
+        internal string Destination;
+        internal string Backup;
+    }
+
+    private static void InstallFiles(ZipArchive zip, string target)
+    {
+        var installed = new List<InstalledFile>();
+        string current = "";
+        try
+        {
+            foreach (ZipArchiveEntry entry in zip.Entries)
+            {
+                current = entry.FullName;
+                string destination = Path.GetFullPath(Path.Combine(target, current));
+                if (String.IsNullOrEmpty(entry.Name)) { Directory.CreateDirectory(destination); continue; }
+                bool existed = File.Exists(destination);
+                if (existed && Preserve(current)) continue;
+                Directory.CreateDirectory(Path.GetDirectoryName(destination));
+                string temporary = destination + ".install-" + Guid.NewGuid().ToString("N");
+                string backup = existed ? temporary + ".backup" : null;
+                try
+                {
+                    entry.ExtractToFile(temporary);
+                    if (existed) File.Replace(temporary, destination, backup);
+                    else File.Move(temporary, destination);
+                    installed.Add(new InstalledFile { Destination = destination, Backup = backup });
+                }
+                finally { if (File.Exists(temporary)) File.Delete(temporary); }
+            }
+        }
+        catch (Exception error)
+        {
+            var failures = new List<Exception>();
+            for (int i = installed.Count - 1; i >= 0; i--)
+            {
+                InstalledFile item = installed[i];
+                try
+                {
+                    if (item.Backup == null) File.Delete(item.Destination);
+                    else if (File.Exists(item.Destination)) File.Replace(item.Backup, item.Destination, null);
+                    else File.Move(item.Backup, item.Destination);
+                }
+                catch (Exception rollbackError) { failures.Add(rollbackError); }
+            }
+            if (failures.Count != 0)
+            {
+                failures.Insert(0, error);
+                throw new AggregateException("安装在 " + current + " 失败，部分回退未完成，已保留备份。", failures);
+            }
+            throw new IOException("安装在 " + current + " 失败，本次已写入的文件已回退。", error);
+        }
+        foreach (InstalledFile item in installed)
+        {
+            if (item.Backup == null) continue;
+            try { File.Delete(item.Backup); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
     }
 
     [STAThread]
@@ -52,22 +115,7 @@ internal static class Installer
                     if (File.Exists(destination) && (File.GetAttributes(destination) & FileAttributes.ReparsePoint) != 0)
                         throw new InvalidDataException("安装路径包含链接。");
                 }
-                foreach (ZipArchiveEntry entry in zip.Entries)
-                {
-                    string destination = Path.GetFullPath(Path.Combine(target, entry.FullName));
-                    if (String.IsNullOrEmpty(entry.Name)) { Directory.CreateDirectory(destination); continue; }
-                    if (File.Exists(destination) && Preserve(entry.FullName)) continue;
-                    Directory.CreateDirectory(Path.GetDirectoryName(destination));
-                    // Replace each program file atomically; never truncate an existing file.
-                    string temporary = destination + ".install-" + Guid.NewGuid().ToString("N");
-                    try
-                    {
-                        entry.ExtractToFile(temporary);
-                        if (File.Exists(destination)) File.Replace(temporary, destination, null);
-                        else File.Move(temporary, destination);
-                    }
-                    finally { if (File.Exists(temporary)) File.Delete(temporary); }
-                }
+                InstallFiles(zip, target);
             }
             string executable = Path.Combine(target, "语忆AI.exe");
             // Existing pinned shortcuts may still point at the previous executable name.

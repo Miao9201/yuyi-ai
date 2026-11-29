@@ -7,7 +7,7 @@
   el('importSource').oninput=()=>{analyzedSource='';el('importRun').disabled=true;};
   async function run(action){
     if(busy)return;busy=true;el('importAnalyze').disabled=true;el('importRun').disabled=true;
-    el('importStatus').textContent=action==='analyze'?'正在读取…':'正在创建本地资料库…';
+    el('importStatus').textContent=action==='analyze'?'正在读取…':'导入中…';
     try{
       const source=el('importSource').value.trim().replace(/^"|"$/g,'');
       if(!source)throw Error('请填写JSON路径');
@@ -25,7 +25,7 @@
         analyzedSource=source;el('importStatus').textContent='请核对模仿对象和你自己的身份';
       }else{
         await loadPersonas(data.persona);
-        el('importStatus').textContent='已导入 '+data.indexed_messages+' 条文字、'+data.pairs+' 组范例。点击“保存并设为默认”后用于回复。';
+        el('importStatus').textContent='已导入 '+data.indexed_messages+' 条文字、'+data.pairs+' 组范例。点击“用于微信”或“用于QQ”启用。';
         analyzedSource='';
       }
     }catch(error){el('importStatus').textContent=error.message;}

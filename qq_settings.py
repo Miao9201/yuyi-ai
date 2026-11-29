@@ -8,9 +8,11 @@ from urllib.parse import urlsplit
 from settings import DATA,atomic_write,protect
 
 DEFAULTS={'enabled':False,'wechatEnabled':True,'privateUsers':[],'groups':[],
+          'blockedUsers':[],'filterUnfriendly':True,'blockedTerms':[],
+          'semanticModeration':True,'moderationAction':'silent','moderationReply':'别拿这种话来骚扰我。',
           'persona':'dafeiyu','groupPersona':'dafeiyu','groupFollowsDefault':True,'privatePersonas':{},
           'wsUrl':'ws://127.0.0.1:3001/','probability':0.1,'cooldownSeconds':5,
-          'maxPerMinute':6,'keywords':['DeepSeek','deepseek','大肥鱼','肥鱼','小鲸鱼'],'quietHours':[0,7],
+          'maxPerMinute':6,'keywords':['DS','ds','DeepSeek','deepseek','鲸鱼娘','大肥鱼','肥鱼','小鲸鱼'],'quietHours':[0,7],
           'activeHours':[0,24],'activeHourSlots':None,'emotionAware':True,
           'replyOptions':{'visionEnabled':True,'sceneEnabled':True,'emotionEnabled':True}}
 
@@ -27,9 +29,13 @@ def persona(value):
 
 def validate(cfg):
     if set(cfg)!=set(DEFAULTS):raise ValueError('QQ配置包含未知字段')
-    for name in ('enabled','wechatEnabled','emotionAware','groupFollowsDefault'):
+    for name in ('enabled','wechatEnabled','emotionAware','groupFollowsDefault','filterUnfriendly','semanticModeration'):
         if type(cfg[name]) is not bool:raise ValueError('启用状态应为布尔值')
-    for name in ('privateUsers','groups'):
+    if cfg['moderationAction'] not in ('silent','reply'):raise ValueError('违规处理方式应为静默忽略或点名回复')
+    tail=cfg['moderationReply']
+    if not isinstance(tail,str) or not tail.strip() or len(tail)>300 or any(ord(c)<32 for c in tail):raise ValueError('自定义回复应为1到300字的单行文字')
+    if re.search(r'\bsk-[A-Za-z0-9_-]{20,}',tail):raise ValueError('回复内容不要填写API密钥')
+    for name in ('privateUsers','groups','blockedUsers'):
         if not isinstance(cfg[name],list) or len(cfg[name])>200:raise ValueError('允许对象最多200个')
         cfg[name]=list(dict.fromkeys(account(v) for v in cfg[name]))
     persona(cfg['persona'])
@@ -43,11 +49,12 @@ def validate(cfg):
         url=urlsplit(raw)
         if url.scheme!='ws' or url.hostname!='127.0.0.1' or not url.port or url.path not in ('','/') or url.query or url.fragment or url.username or url.password:raise ValueError()
     except ValueError:raise ValueError('OneBot仅允许本机127.0.0.1地址，不要在地址填写令牌') from None
-    for name,minimum,maximum in [('probability',0,1),('cooldownSeconds',0,300),('maxPerMinute',1,60)]:
+    for name,minimum,maximum,message in [('probability',0,1,'普通消息接话概率应为0%到100%'),('cooldownSeconds',0,300,'回复间隔应为0到300秒'),('maxPerMinute',1,60,'每分钟最多回复应为1到60的整数')]:
         value=cfg[name]
-        if isinstance(value,bool) or not isinstance(value,(int,float)) or not math.isfinite(value) or not minimum<=value<=maximum:raise ValueError('接话概率、冷却或频率参数无效')
-        if name=='maxPerMinute' and type(value) is not int:raise ValueError('每分钟回复上限应为整数')
+        if isinstance(value,bool) or not isinstance(value,(int,float)) or not math.isfinite(value) or not minimum<=value<=maximum:raise ValueError(message)
+        if name=='maxPerMinute' and type(value) is not int:raise ValueError(message)
     if not isinstance(cfg['keywords'],list) or len(cfg['keywords'])>20 or any(not isinstance(v,str) or not 1<=len(v.strip())<=30 or any(ord(c)<32 for c in v) for v in cfg['keywords']):raise ValueError('触发词最多20个，每个1到30字')
+    if not isinstance(cfg['blockedTerms'],list) or len(cfg['blockedTerms'])>100 or any(not isinstance(v,str) or not 1<=len(v.strip())<=60 or any(ord(c)<32 for c in v) for v in cfg['blockedTerms']):raise ValueError('拦截词最多100个，每个1到60字')
     for key in ('quietHours','activeHours'):
         hours=cfg[key]
         if not isinstance(hours,list) or len(hours)!=2 or any(type(v) is not int or not 0<=v<=24 for v in hours):raise ValueError('时段应为两个0到24的整数')
@@ -94,7 +101,9 @@ def save_config(body):
 def connection_settings():
     file=DATA/'qq/connection.dpapi'
     if not file.exists():atomic_write(file,protect(secrets.token_urlsafe(32).encode('ascii')))
-    token=protect(file.read_bytes(),True).decode('ascii')
+    from service_secrets import service_mode,secret
+    token=secret('YUYI_ONEBOT_TOKEN') if service_mode() else ''
+    token=token or protect(file.read_bytes(),True).decode('ascii')
     return {'url':load_config()['wsUrl'],'token':token}
 
 

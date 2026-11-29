@@ -4,13 +4,24 @@
  * 环境变量优先，其次是 data/config.json，最后是默认值。
  * 这样既能临时用环境变量覆盖，也能让不熟命令行的场景直接改文件。
  */
-import { readFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { readFileSync, statSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
 const CFG_PATH = path.join(ROOT, 'data', 'config.json');
+
+export const MULTI_REPLY_LIMITS = {multiReplyMaxMessages:10,multiReplyMaxChars:200};
+export function multiReplySettings(cfg = {}) {
+  const limit=(key,fallback)=>Number.isInteger(cfg[key])&&cfg[key]>=1&&cfg[key]<=MULTI_REPLY_LIMITS[key]?cfg[key]:fallback;
+  return {
+    multiReplyEnabled:cfg.multiReplyEnabled!==false,
+    multiReplyMaxMessages:limit('multiReplyMaxMessages',3),
+    multiReplyMaxChars:limit('multiReplyMaxChars',200)
+  };
+}
 
 const DEFAULTS = {
   /** 只响应这些微信用户 id；空数组 = 谁发都响应（不推荐） */
@@ -682,9 +693,31 @@ export function ensureConfigFile() {
   }
 }
 
+const desktopRoot=path.dirname(ROOT);
+const legacyFile=path.join(desktopRoot,'data','legacy-api-keys.dpapi');
+let legacyStamp,legacyKeys={};
+function encryptedLegacyKeys(){
+  const info=statSync(legacyFile,{throwIfNoEntry:false});
+  if(!info){legacyStamp=undefined;legacyKeys={};return legacyKeys;}
+  const stamp=[info.mtimeMs,info.ctimeMs,info.size,info.ino].join(':');
+  if(stamp!==legacyStamp){
+    try{
+      legacyKeys=JSON.parse(execFileSync(process.env.WX_DESKTOP_PYTHON||'python',
+        ['-X','utf8',path.join(desktopRoot,'api_settings.py'),'legacy-read'],
+        {input:'{}',encoding:'utf8',timeout:5000,windowsHide:true,stdio:['pipe','pipe','ignore']}));
+      legacyStamp=stamp;
+    }catch{
+      legacyKeys={};legacyStamp=stamp;
+      console.warn('[config] 无法读取本机加密的专用密钥');
+    }
+  }
+  return legacyKeys;
+}
+
 export function loadConfig() {
   const file = loadFile();
   const cfg = { ...DEFAULTS, ...file };
+  for(const [key,value] of Object.entries(encryptedLegacyKeys()))if(!cfg[key])cfg[key]=value;
 
   // 环境变量覆盖
   if (process.env.WX_ALLOWED_USERS) {

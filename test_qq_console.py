@@ -13,6 +13,62 @@ import urllib.error
 from settings import ROOT,protect
 
 class QQConsoleTests(unittest.TestCase):
+    def test_shared_multi_reply_defaults_persistence_and_limits(self):
+        endpoint='/api/reply-format'
+        expected={'multiReplyEnabled':True,'multiReplyMaxMessages':3,'multiReplyMaxChars':200}
+        self.assertEqual(json.loads(self.request(endpoint)[2]),{'ok':True,**expected})
+        custom={**expected,'multiReplyEnabled':False,'multiReplyMaxMessages':10,'multiReplyMaxChars':80}
+        self.assertEqual(self.request(endpoint,custom)[0],200)
+        for patch in ({'multiReplyMaxMessages':11},{'multiReplyMaxChars':201},{'multiReplyMaxChars':2.5}):
+            self.assertEqual(self.request(endpoint,{**custom,**patch})[0],400)
+        self.assertEqual(json.loads(self.request(endpoint)[2]),{'ok':True,**custom})
+        config=json.loads((self.root/'upstream-v1.2.0/data/config.json').read_text(encoding='utf8'))
+        self.assertEqual(config['defaultPersona'],'linmuwan')
+
+    def test_diagnostic_export_includes_only_known_metadata(self):
+        folder=self.root/'data/reply-diagnostics';folder.mkdir()
+        items=[
+            {'at':'2026-11-29T02:00:00.100Z','stage':'sent','trace':'aabbccddeeff','ms':15,'body':'private fixture'},
+            {'at':'2026-11-29T02:00:00.000Z','stage':'private fixture'},
+        ]
+        (folder/'wechat.jsonl').write_text('\n'.join(map(json.dumps,items)),encoding='utf8')
+        code,headers,raw=self.request('/api/reply-diagnostics?download=1&platform=wechat')
+        self.assertEqual(code,200)
+        self.assertIn('attachment',headers['Content-Disposition'])
+        self.assertIn(b'aabbccddeeff',raw)
+        self.assertNotIn(b'private fixture',raw)
+        self.assertEqual(json.loads(self.request('/api/reply-diagnostics?platform=qq')[2])['text'],'')
+
+    def test_legacy_panel_stores_new_key_encrypted_and_only_reports_presence(self):
+        file=self.root/'upstream-v1.2.0/data/config.json'
+        file.write_text(json.dumps({'visionApiKey':''}),encoding='utf8')
+        code,_,raw=self.request('/api/config',{'patch':{'visionApiKey':'test-key-1'}})
+        self.assertEqual(code,200,raw)
+        self.assertEqual(json.loads(file.read_text(encoding='utf8'))['visionApiKey'],'')
+        self.assertNotIn(b'test-key-1',(self.root/'data/legacy-api-keys.dpapi').read_bytes())
+        self.assertEqual(json.loads(self.request('/api/config')[2])['items'][0]['value'],'<已设置>')
+
+    def test_malformed_request_path_is_rejected_without_stopping_console(self):
+        import http.client
+        for path in ('/%ZZ', '/%E0%A4%A'):
+            connection=http.client.HTTPConnection('127.0.0.1',int(self.base.rsplit(':',1)[1]),timeout=3)
+            try:
+                connection.request('GET',path)
+                response=connection.getresponse()
+                self.assertEqual(response.status,400)
+                response.read()
+            finally:connection.close()
+            self.assertEqual(self.request('/api/health')[0],200)
+
+    def test_semantic_moderation_and_custom_suffix_persist_without_a_name_or_wechat_changes(self):
+        code,_,raw=self.request('/api/qq/config',{'semanticModeration':True,'moderationAction':'reply','moderationReply':'停止骚扰。'})
+        self.assertEqual(code,200,raw);cfg=json.loads(raw)['config']
+        self.assertEqual(cfg['moderationReply'],'停止骚扰。');self.assertEqual(cfg['moderationAction'],'reply')
+        self.assertTrue(cfg['semanticModeration']);self.assertTrue(cfg['wechatEnabled'])
+        self.assertEqual(cfg['keywords'],['DS','ds','DeepSeek','deepseek','鲸鱼娘','大肥鱼','肥鱼','小鲸鱼'])
+        self.assertEqual(self.request('/api/qq/config',{'moderationAction':'bad'})[0],400)
+        self.assertEqual(json.loads(self.request('/api/qq/config')[2])['config']['moderationAction'],'reply')
+
     def test_health_is_independent_of_qq_login_and_returns_only_local_identity(self):
         import hashlib
         self.assertEqual(self.request('/api/qq/config',{'enabled':True})[0],200)
@@ -43,7 +99,7 @@ class QQConsoleTests(unittest.TestCase):
         for folder in ('console','src'):shutil.copytree(ROOT/'upstream-v1.2.0'/folder,project/folder)
         (project/'personas').mkdir();shutil.copy2(ROOT/'upstream-v1.2.0/personas/linmuwan.md',project/'personas/linmuwan.md')
         shutil.copy2(ROOT/'upstream-v1.2.0/package.json',project/'package.json')
-        for name in ('settings.py','account_store.py','runtime_paths.py','qq_settings.py','qq_runtime.py','persona.py','core.py'):shutil.copy2(ROOT/name,self.root/name)
+        for name in ('settings.py','api_settings.py','account_store.py','runtime_paths.py','qq_settings.py','qq_runtime.py','persona.py','core.py','service_secrets.py'):shutil.copy2(ROOT/name,self.root/name)
         (project/'data').mkdir();(self.root/'data').mkdir()
         (project/'data/config.json').write_text(json.dumps({'desktopAdapterEnabled':True,'defaultPersona':'linmuwan'}),encoding='utf8')
         (self.root/'data/config.json').write_text(json.dumps({'transport':'ilink','enabled':True,'run_id':'fixture'}),encoding='utf8')

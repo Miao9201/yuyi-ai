@@ -4,11 +4,12 @@ import {createHash} from 'node:crypto';
 import {Queue,processJob} from '../ilink-runtime.mjs';
 import {normalizeEvent,ReplyPolicy} from './qq-policy.mjs';
 import {deliver} from './companion-media.mjs';
+import {ignored} from './qq-moderation.mjs';
 
 const pending=job=>['queued','prepared','generating'].includes(job.phase);
 export class QQEngine {
-  constructor({directory,bot,config,allowed,generate,prepare,send,confirmed=async()=>{},notice=()=>{},now=Date.now,random=Math.random}){
-    Object.assign(this,{directory,bot,config,allowed,generate,prepare,send,confirmed,notice,now,random});
+  constructor({directory,bot,config,allowed,generate,prepare,send,confirmed=async()=>{},notice=()=>{},diagnostic=()=>{},now=Date.now,random=Math.random}){
+    Object.assign(this,{directory,bot,config,allowed,generate,prepare,send,confirmed,notice,diagnostic,now,random});
     this.queues=new Map();this.policy=new ReplyPolicy();this.busy=false;
     const cfg=config();
     for(const [kind,peers] of [['private',cfg.privateUsers],['group',cfg.groups]])for(const peer of peers||[]){
@@ -36,13 +37,14 @@ export class QQEngine {
   receive(event){
     const cfg=this.config(),msg=normalizeEvent(event,this.bot);
     if(!this.allowed()||!cfg.enabled||!msg||!cfg[msg.kind==='private'?'privateUsers':'groups']?.includes(msg.peer))return false;
+    if(ignored(msg,cfg))return false;
     if(this.now()-msg.at>180000||msg.at>this.now()+60000)return false;
     const queue=this.queue(msg),received=queue.data.received||[];
-    if(received.includes(msg.key))return false;
+    if(received.includes(msg.key)){this.diagnostic('duplicate');return false;}
     queue.data.received=[...received,msg.key].slice(-1000);
     if(msg.kind==='group'){
-      msg.repliedToBot=queue.data.jobs.some(j=>j.textConfirmed&&String(j.receipt?.message_id)===String(msg.replyTo));
-      const room=queue.data.room||[],postedImages=msg.images;
+      msg.repliedToBot=queue.data.jobs.some(j=>j.textConfirmed&&(j.textReceipts||[j.receipt]).some(receipt=>String(receipt?.message_id)===String(msg.replyTo)));
+      const room=(queue.data.room||[]).filter(row=>!ignored(row,cfg)),postedImages=msg.images;
       const refersToImage=(!msg.text&&msg.mentioned)||/(?:这|那)(?:张|幅|个)?.{0,3}(?:图|照片)|(?:刚才|上面|上一张).{0,5}(?:图|照片)|(?:图|照片|图片)(?:里|上|中)/.test(msg.text);
       if(!msg.images.length&&!msg.replyTo&&refersToImage){
         const previous=[...room].reverse().find(row=>row.sender===msg.sender&&row.images?.length&&row.at<=msg.at&&msg.at-row.at<=120000);
@@ -52,16 +54,16 @@ export class QQEngine {
     }
     // Record even messages that did not trigger, so replay cannot reroll probability.
     queue.save();
-    if(!this.policy.decide(msg,cfg,{now:this.now(),random:this.random}).reply)return false;
+    if(!this.policy.decide(msg,cfg,{now:this.now(),random:this.random}).reply){this.diagnostic('not_triggered');return false;}
     const active=queue.data.jobs.filter(pending);
-    if(active.length>=(msg.kind==='group'?1:3))return false;
+    if(active.length>=(msg.kind==='group'?1:3)){this.diagnostic('queue_full');return false;}
     const text=(msg.kind==='group'?`${msg.senderName}(${msg.sender}): `:'')+(msg.text||(msg.images.length?'（请看这张图片）':msg.replyTo?'（请看引用消息）':'（仅@机器人，未附文字或图片）'));
     const input={message_type:1,from_user_id:msg.scope,message_id:msg.key,create_time_ms:msg.at,qq:msg,
       item_list:[{type:1,text_item:{text}},...msg.images.map(image=>({type:2,image_item:{media:{full_url:'qq-image://inbound'}},qqImage:image}))]};
     if(msg.kind==='group')input.qqRoom=queue.data.room||[];
     queue.receive([input],'',this.persona(msg,cfg));
     queue.data.jobs=queue.data.jobs.filter(j=>pending(j)||queue.data.jobs.indexOf(j)>=queue.data.jobs.length-100);
-    queue.save();return true;
+    queue.save();this.diagnostic('received');return true;
   }
   async tick(){
     if(this.busy||!this.allowed())return false;this.busy=true;
@@ -72,12 +74,12 @@ export class QQEngine {
         const msg=first.msg.qq,persona=this.persona(msg,cfg);
         queue.activate(persona);
         const job=queue.next();if(!job)continue;
-        const allowed=()=>{const current=this.config();return this.allowed()&&current.enabled&&current[msg.kind==='group'?'groups':'privateUsers'].includes(msg.peer)&&job.persona===this.persona(msg,current);};
+        const allowed=()=>{const current=this.config();return this.allowed()&&current.enabled&&!ignored(msg,current)&&current[msg.kind==='group'?'groups':'privateUsers'].includes(msg.peer)&&job.persona===this.persona(msg,current);};
         if(!allowed()||(msg.kind==='group'&&this.now()-job.msg.qq.at>180000)){
           job.phase='cancelled';queue.save();continue;
         }
         if(msg.kind==='group'&&!this.policy.decide({...job.msg.qq,mentioned:true},cfg,{now:this.now()}).reply){job.phase='cancelled';queue.save();continue;}
-        await processJob(queue,job,{allowed,notice:(state,detail,j)=>this.notice(state,detail.replaceAll('微信','QQ'),j),
+        await processJob(queue,job,{allowed,diagnostic:this.diagnostic,notice:(state,detail,j)=>this.notice(state,detail.replaceAll('微信','QQ'),j),
           generate:(input,j)=>this.generate(input,j,queue),
           prepare:this.prepare?(j,checkpoint)=>this.prepare(j,checkpoint):undefined,
           send:async(_answer,input,j,checkpoint)=>deliver(j,input,{allowed,checkpoint,send:items=>this.send(items,input,j)}),

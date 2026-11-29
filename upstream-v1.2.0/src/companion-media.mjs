@@ -20,10 +20,24 @@ export function resolveMedia(id,catalog){
   return {...item,file};
 }
 
+export function confirmedText(job){
+  return job.textBubbles ? job.textBubbles.slice(0,job.textReceipts?.length||0).join('\n\n') : job.answer;
+}
+
 export async function deliver(job,msg,{send,checkpoint,allowed=()=>true}){
   const check=()=>{if(!allowed()){const e=Error('已停止，尚未执行本次发送');e.beforeSend=true;throw e;}};
   job.mediaReceipts??=[];
-  if(job.answer&&!job.textConfirmed){
+  if(job.textBubbles){
+    job.textReceipts??=[];
+    for(const bubble of job.textBubbles.slice(job.textReceipts.length)){
+      check();
+      const receipt=await send([textItem(bubble)]);
+      job.textReceipts.push(receipt??null);
+      job.receipt??=receipt;
+      job.textConfirmed=true;
+      checkpoint();
+    }
+  }else if(job.answer&&!job.textConfirmed){
     check();job.receipt=await send([textItem(job.answer)]);job.textConfirmed=true;checkpoint();
   }
   for(const upload of job.uploads||[]){

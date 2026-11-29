@@ -2,7 +2,18 @@ const account=value=>typeof value==='string'&&/^[1-9]\d{4,11}$/.test(value);
 const clean=value=>String(value??'').replace(/[\u0000-\u001f\u007f]/g,' ').slice(0,60);
 
 export function normalizeEvent(event,bot){
-  if(!event||event.post_type!=='message'||String(event.self_id)!==bot||!account(bot))return null;
+  if(!event||String(event.self_id)!==bot||!account(bot))return null;
+  if(event.post_type==='notice'){
+    if(event.notice_type!=='notify'||event.sub_type!=='poke'||String(event.target_id)!==bot)return null;
+    const sender=String(event.user_id),kind=event.group_id===undefined?'private':'group';
+    const peer=kind==='group'?String(event.group_id):sender;
+    if(!account(sender)||sender===bot||!account(peer)||!Number.isFinite(event.time))return null;
+    // Notices have no message_id; a scoped key also deduplicates reconnect replays.
+    return {key:`poke:${peer}:${sender}:${event.time}`,bot,kind,peer,sender,eventType:'poke',
+      senderName:clean(event.sender?.card||event.sender?.nickname||sender),scope:`qq:${bot}:${kind}:${peer}`,
+      text:'（戳了戳你）',at:event.time*1000,mentioned:true,atAll:false,otherMention:false,images:[]};
+  }
+  if(event.post_type!=='message')return null;
   const sender=String(event.user_id),kind=event.message_type;
   if(!account(sender)||sender===bot||!['private','group'].includes(kind))return null;
   const peer=kind==='group'?String(event.group_id):sender;

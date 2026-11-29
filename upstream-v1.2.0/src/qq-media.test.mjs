@@ -11,6 +11,7 @@ test('quoted images are read only from the exact group message and current image
   const original={message_type:'group',group_id:200001,message_id:88,message:[{type:'image',data:{url:'https://gchat.qpic.cn/fixture.png',file:'fixture'}}]};
   const onebot={call:async(action,params)=>{assert.equal(action,'get_msg');assert.equal(String(params.message_id),'88');return original;}};
   const attached=await media.attachQuotedImage(msg,onebot);assert.equal(attached.item_list.at(-1).type,2);assert.equal(attached.qq.imageReference,'quoted');assert.equal(msg.item_list.length,1);
+  const blocked=await media.attachQuotedImage(msg,onebot,()=>false);assert.equal(blocked.item_list.length,1);assert.equal(blocked.qq.imageReferenceUnavailable,true);
   for(const invalid of [{...original,group_id:200002},{...original,message_type:'private'},{...original,message_id:89},{...original,self_id:300002}]){
     const denied=await media.attachQuotedImage(msg,{call:async()=>invalid});assert.equal(denied.item_list.length,1);
   }

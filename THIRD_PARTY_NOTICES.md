@@ -15,3 +15,7 @@
 QQ接入通过独立安装的 [NapCatQQ](https://github.com/NapNeko/NapCatQQ) 和 OneBot 11 通信。本次验证版本 v4.18.41 使用 Limited Redistribution License，并非MIT，适用非商业使用与再分发限制，详见[原许可证](https://github.com/NapNeko/NapCatQQ/blob/v4.18.41/LICENSE)。本仓库与语忆AI安装包不复制、修改或附带该组件或QQ客户端；用户按官方说明另行安装。参考项目 make-your-qq-ai-group-member 仅用于架构学习，未集成AstrBot或复制其群聊插件代码。
 
 QQ预置“大肥鱼”角色卡采用 [mtshang/make-your-qq-ai-group-member 的 persona_dafeiyu.md](https://github.com/mtshang/make-your-qq-ai-group-member/blob/main/templates/persona_dafeiyu.md)，原项目MIT版权与完整许可保存在 licenses/qq-persona-MIT.txt。该文本作为可编辑角色资料使用，不包含真实用户聊天资料；不代表本软件与DeepSeek官方存在关联。
+
+新增可选组件：edge-tts（LGPL-3.0）、faster-whisper（MIT）、FastEmbed（Apache-2.0）、BAAI/bge-small-zh-v1.5模型（MIT）、imageio-ffmpeg（BSD-2-Clause）、cryptography（Apache-2.0或BSD-3-Clause）。FFmpeg各构建适用许可可能不同，应随二进制保留相应许可。模型与可选依赖按需从官方来源下载，不把使用者的模型缓存或数据打包。NapCat为独立服务，版本及使用说明见部署文档，保留其官方来源和许可。
+
+官方来源：[edge-tts](https://github.com/rany2/edge-tts)、[faster-whisper](https://github.com/SYSTRAN/faster-whisper)、[FastEmbed](https://github.com/qdrant/fastembed)、[BGE模型](https://huggingface.co/BAAI/bge-small-zh-v1.5)、[imageio-ffmpeg](https://github.com/imageio/imageio-ffmpeg)、[cryptography](https://github.com/pyca/cryptography)、[NapCat](https://github.com/NapNeko/NapCatQQ)。

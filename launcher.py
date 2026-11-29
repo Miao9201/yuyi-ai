@@ -18,7 +18,7 @@ def ours(url):
         with urllib.request.urlopen(url+'/api/health',timeout=1) as response:
             state = json.load(response)
             identity = hashlib.sha256(os.path.normcase(str(Path(__file__).resolve().parent)).encode('utf-8')).hexdigest()
-            return state.get('appId') == 'ai-yuyi' and state.get('instanceId') == identity
+            return state.get('appId') in {'ai-yuyi', 'ai-yuyi'} and state.get('instanceId') == identity
     except Exception:return False
 
 

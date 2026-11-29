@@ -1,0 +1,10 @@
+{
+  "enabled": false,
+  "wechatEnabled": true,
+  "privateUsers": [],
+  "groups": [],
+  "blockedUsers": [],
+  "persona": "dafeiyu",
+  "groupPersona": "dafeiyu",
+  "groupFollowsDefault": true
+}

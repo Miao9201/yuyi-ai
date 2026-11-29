@@ -45,7 +45,7 @@ import { buildTask, appendTurn, clearHistory, loadHistory, compressHistory } fro
 import {
   listPersonas, getPersona, getUserPersona, setUserPersona, ensurePersonaDir
 } from './persona.js';
-import { stripActions, splitIntoBubbles, extractStickers, ensureEmoji, ensureSticker, adjustBubbleCount } from './output.js';
+import { stripActions, splitIntoBubbles, extractStickers, ensureEmoji, ensureSticker, adjustBubbleCount, splitReplyParagraphs } from './output.js';
 import { createProactiveScheduler, touchUser } from './proactive.js';
 import {
   recentLines, recentScenarios, isTooSimilar, rememberLine, fallbackLine,
@@ -301,6 +301,10 @@ const userQueues = new Map();
 const lastBubbleCount = new Map();
 // 最近几句他说的话（判断"别老提那个"时，"那个"指什么只能从这里推）
 const recentUserTexts = new Map();
+export async function resetCompanionConversation(userId){
+  recentUserTexts.delete(userId);
+  await resetScene(userId);
+}
 
 /**
  * 表情包频率闸门。
@@ -776,8 +780,8 @@ async function handleWithDsh(state, msg, text) {
     warn('  [生活线] 读取失败: ' + e.message);
   }
 
-  // 这一轮要发几条：1-5 随机，且不能和上一条相同。
-  // 人设里写"发几条"模型执行得不准，所以既告诉它、又在代码里强制兜底。
+  const multiReply = state.companionReplyFormat;
+  const naturalLimit = multiReply?.multiReplyMaxMessages;
   const targetCount = state.cfg.desktopNaturalReplies ? 1 : pickBubbleCount(lastBubbleCount.get(userId), 1, 5, bubbleBiasFor(emo));
 
   // 本轮动态上下文：场景 + 情绪 + 态度 + 条数要求 + 知识库 + 搜索结果。
@@ -792,8 +796,10 @@ async function handleWithDsh(state, msg, text) {
     stanceBlock,
     imageBlock,
     drawBlock,
-    `【本轮要求】这次回 ${targetCount} 条消息，用空行隔开。`,
-    `每条短一点，整体别啰嗦。条数必须是 ${targetCount} 条，不能多也不能少。`,
+    ...(naturalLimit
+      ? [`【本轮要求】按内容发 1 到 ${naturalLimit} 条独立消息，本轮所有消息合计最多 ${multiReply.multiReplyMaxChars} 字。参考人设在相近对话里一整轮的条数和总字数。简单接话发一条。先接话再补细节、回答几个点或想认真回应时，可以多发几条，用空行分开。需要展开时写够再收住，每条长短可以不同，别为凑条数硬拆，也别每次都追问。`]
+      : [`【本轮要求】这次回 ${targetCount} 条消息，用空行隔开。`,
+        `每条短一点，整体别啰嗦。条数必须是 ${targetCount} 条，不能多也不能少。`]),
     ragBlock,
     searchBlock
   ].filter(Boolean).join('\n');
@@ -875,20 +881,16 @@ async function handleWithDsh(state, msg, text) {
     const withStickers = extractStickers(withDraw.text);
     if(state.companionMode)state.companionRequestedMedia=withStickers.stickers;
     const cleaned = stripActions(withStickers.text, state.cfg.stripActions);
-    const bubbles = splitIntoBubbles(cleaned, {
+    const bubbles = naturalLimit ? splitReplyParagraphs(cleaned, naturalLimit) : splitIntoBubbles(cleaned, {
       maxMessages: state.cfg.maxBubbles,
       enabled: state.cfg.bubbleSplit,
       shortReplyThreshold: state.cfg.shortReplyThreshold,
       minimumFragmentLength: state.cfg.minimumFragmentLength
     }).filter((b) => b && b.trim());
 
-    // 强制把条数调到本轮目标（1-5，且与上一轮不同）。
-    //
-    // 顺序：先按目标条数强制调整，再做随机合并微调。
-    // 之所以强制在合并之前，是因为"条数不重复"是硬要求，
-    // 而合并只是锦上添花的自然感，不能让它破坏硬要求。
+    // 只有固定条数的回复需要强制拆分或合并。
     const beforeAdjust = bubbles.length;
-    adjustBubbleCount(bubbles, targetCount);
+    if (!naturalLimit) adjustBubbleCount(bubbles, targetCount);
     if (bubbles.length !== beforeAdjust) {
       log(`  [条数] ${beforeAdjust} → ${bubbles.length} 条（本轮目标 ${targetCount}）`);
     }

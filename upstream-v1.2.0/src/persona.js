@@ -1,3 +1,4 @@
+import {personaLayers} from './persona-layers.mjs';
 /**
  * 人设（persona）
  *
@@ -69,7 +70,7 @@ export async function listPersonas() {
     const name = file.slice(0, -3);
     if (!NAME_RE.test(name)) continue;
     try {
-      const text = await readFile(personaFile(name), 'utf8');
+      const file=personaFile(name);const text = personaLayers(file)?.content ?? await readFile(file, 'utf8');
       const { meta, body } = parseFrontMatter(text);
       if (!body) continue;
       out.push({
@@ -89,7 +90,7 @@ export async function getPersona(name) {
   const file = personaFile(name);
   if (!existsSync(file)) return undefined;
   try {
-    const text = await readFile(file, 'utf8');
+    const text = personaLayers(file)?.content ?? await readFile(file, 'utf8');
     const { meta, body } = parseFrontMatter(text);
     if (!body) return undefined;
     return {

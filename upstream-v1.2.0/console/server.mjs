@@ -10,6 +10,7 @@ import path from 'node:path';
 import { spawn, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
+import {labels as diagnosticLabels} from '../src/reply-diagnostics.mjs';
 import {installationId, localOperationTimeout, readLogTail as tail} from './local-helpers.mjs';
 import {
   loadLife, saveLife, activeArc, startArc, dropArc, resetLife, DEFAULT_CAST, ARCS,
@@ -17,12 +18,14 @@ import {
   KIND_LABELS, VALID_KINDS
 } from '../src/life.js';
 import { chatComplete, readApiKey } from '../src/chat.js';
+import { multiReplySettings, MULTI_REPLY_LIMITS } from '../src/config.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '..');
 const DESKTOP_ROOT = path.resolve(ROOT, '..');
 const INSTANCE_ID = installationId(DESKTOP_ROOT);
 const desktopKeys = new Set(['defaultPersona','chatModel','chatBaseUrl','chatTemperature','taskTimeoutMs','stripActions','sceneEnabled','sceneTtlMinutes','sceneMaxTurns','emotionEnabled','emotionDriftChance','defianceChance','forgetEnabled','topicTtlHours','topicBanHours','historyRecentTurns','historyOlderChars','visionEnabled','visionModelDeepseek']);
+const replyFormatKeys = new Set(Object.keys(multiReplySettings()));
 const runFile = promisify(execFile);
 async function desktopControl(action) {
   await runFile(process.env.WX_DESKTOP_PYTHON || 'python', ['-X','utf8',path.join(DESKTOP_ROOT,'control.py'),action], {cwd:DESKTOP_ROOT,windowsHide:true,timeout:70000});
@@ -67,7 +70,7 @@ function companionStats(){
     const privateDir=path.join(DESKTOP_ROOT,'private',role);
     const report=JSON.parse(fs.readFileSync(fs.existsSync(path.join(privateDir,'import-report.json'))?path.join(privateDir,'import-report.json'):path.join(DESKTOP_ROOT,'data','companion-import-report.json'),'utf8'));
     const media=JSON.parse(fs.readFileSync(fs.existsSync(path.join(privateDir,'media-catalog.json'))?path.join(privateDir,'media-catalog.json'):path.join(DESKTOP_ROOT,'data','media-catalog.json'),'utf8')).items||[];
-    return {mode:'real',messages:report.indexed_messages,memories:report.memories,examples:report.pairs,focus:report.focus_year?String(report.focus_year)+'年以来':'2025—2026',emoji:report.emoji_assets,images:report.image_assets,labeled:media.filter(i=>i.caption).length};
+    return {mode:'real',messages:report.indexed_messages,memories:report.memories,examples:report.pairs,focus:report.focus_year?String(report.focus_year)+'年以来':'全部记录',emoji:report.emoji_assets,images:report.image_assets,labeled:media.filter(i=>i.caption).length};
   }catch{return null;}
 }
 const PERSONA_DIR = path.join(ROOT, 'personas');
@@ -184,25 +187,25 @@ function configKind(key) {
 
 // 给人看的中文名与说明。代码里一律用英文键，界面上说人话。
 const CONFIG_LABELS = {
-  historyRecentTurns: ['近期完整对话轮数', '最近保留原文的问答轮数；一问一答算一轮。'],
-  historyOlderChars: ['较早对话截取字数', '更早的每条提问和回复各保留前多少个字符；不删除已保存的记忆。'],
-  defaultPersona: ['默认人设', '她从哪份 md 人格文件里取性格'],
+  historyRecentTurns: ['近期完整对话轮数', '一问一答为一轮'],
+  historyOlderChars: ['较早对话截取字数', '截取较早消息用于上下文，不删除原始记忆'],
+  defaultPersona: ['人设', ''],
   allowedUsers: ['白名单用户', '只有这些人发消息她会理；空 = 谁都理'],
-  chatModel: ['聊天模型', '直连 API 时用的模型名'],
+  chatModel: ['聊天模型', ''],
   chatBaseUrl: ['聊天接口地址', '一般不用改'],
-  chatTemperature: ['说话发散度', '越高越跳脱，1.3 是她现在的状态'],
-  taskTimeoutMs: ['单次任务超时', '毫秒；dsh 通道比较慢，别设太小'],
+  chatTemperature: ['说话发散度', '越高越发散'],
+  taskTimeoutMs: ['单次任务超时', ''],
   maxBubbles: ['最多几条', '一条回复拆成几个气泡的上限'],
-  bubbleGapMs: ['气泡间隔', '毫秒；两条消息之间停顿多久'],
+  bubbleGapMs: ['气泡间隔', ''],
   shortReplyThreshold: ['短回复阈值', '多短算"短回复"，会影响拆条'],
   sendTyping: ['显示"正在输入"', '关掉她打字时对方看不到提示'],
   showQueuedNotice: ['排队提示', '忙的时候先回一句"收到"'],
-  stripActions: ['处理括号动作', '模型爱写（笑）这类，按需删掉'],
+  stripActions: ['处理括号动作', ''],
   bubbleSplit: ['自动拆条', '把一段话拆成几条陆续发'],
   allowStickers: ['允许发表情包', ''],
-  stickerChance: ['表情包概率', '每一轮发图的基础概率'],
-  stickerMinTurns: ['表情包最短间隔', '至少隔几轮才再发图中'],
-  stickerMaxTurns: ['表情包最长间隔', '隔到几轮就强制发一张'],
+  stickerChance: ['表情包概率', ''],
+  stickerMinTurns: ['表情包最短间隔', ''],
+  stickerMaxTurns: ['表情包最长间隔', '达到间隔后必发表情包'],
   kaomojiChance: ['颜文字概率', '纯文字消息里带颜文字的概率'],
   emojiChance: ['emoji 概率', '带 emoji 的概率'],
   ragEnabled: ['读知识库', '是否从 Obsidian 库里检索'],
@@ -211,37 +214,37 @@ const CONFIG_LABELS = {
   ragMinScore: ['检索门槛', '分数低于这个就不塞，防止塞无关内容'],
   profileMaxChars: ['画像卡长度', '"关于他"的完整画像最多多少字'],
   sceneProfileChars: ['小画像长度', '每轮都带的简短画像字数'],
-  sceneRecentTopics: ['近期话题条数', '每轮带几条"他最近在弄的事"'],
+  sceneRecentTopics: ['近期话题条数', ''],
   recentTopicDays: ['近期话题窗口', '只认最近几天的笔记（默认 2 天）'],
-  sceneEnabled: ['场景延续', '让她围绕一件事往下聊，而不是每句重开'],
-  sceneTtlMinutes: ['场景过期', '多久没聊就当作换了一件事（分钟）'],
-  sceneMaxTurns: ['场景最多轮数', '同一件事聊到多少轮就该换'],
+  sceneEnabled: ['场景延续', '围绕当前事件继续聊天'],
+  sceneTtlMinutes: ['场景过期', '超时后切换场景'],
+  sceneMaxTurns: ['场景最多轮数', ''],
   sceneAnalyzeModel: ['场景判定方式', 'auto = 拿不准时才问模型'],
   sceneAnalyzeMaxPerHour: ['判定限频', '每小时最多问几次模型'],
-  emotionEnabled: ['情绪系统', '有底色、会累会生气'],
-  emotionDriftChance: ['情绪漂移概率', '没事发生也会慢慢变心情的概率'],
-  defianceChance: ['顶嘴概率', '这一轮说"不"的基础概率'],
-  defianceMinGapTurns: ['顶嘴间隔', '至少隔几轮才允许再顶一次'],
-  forgetEnabled: ['遗忘机制', '旧话题会过期，"别再提"会进黑名单'],
-  topicTtlHours: ['话题保鲜期', '话题超过这么多小时就当她忘了'],
-  topicBanHours: ['黑名单时长', '他说"别老提这个"后，多久不许提'],
+  emotionEnabled: ['情绪系统', '影响回复语气与情绪'],
+  emotionDriftChance: ['情绪漂移概率', '无新事件时也可能改变情绪'],
+  defianceChance: ['顶嘴概率', ''],
+  defianceMinGapTurns: ['顶嘴间隔', ''],
+  forgetEnabled: ['遗忘机制', '旧话题过期；“别再提”会暂停提起'],
+  topicTtlHours: ['话题保鲜期', '超时后不再主动提起'],
+  topicBanHours: ['黑名单时长', '收到“别再提”后暂停提起的时长'],
   proactive: ['主动发消息', '她会不会主动找你'],
-  proactiveMinMinutes: ['主动最短间隔', '分钟'],
-  proactiveMaxMinutes: ['主动最长间隔', '分钟'],
-  proactiveIdleMinutes: ['静默多久才主动', '分钟；他刚说完话不会立刻发'],
+  proactiveMinMinutes: ['主动最短间隔', ''],
+  proactiveMaxMinutes: ['主动最长间隔', ''],
+  proactiveIdleMinutes: ['静默多久才主动', '对方发言后暂停主动消息的时长'],
   proactiveContextTtlMinutes: ['主动消息有效期', '超过这个时间就不发了（发送窗口）'],
   proactiveNewTopicMinutes: ['换题冷却', '多少分钟内只聊手头这件事'],
   proactiveRetrySeconds: ['发送失败重试', '失败后隔几秒重试'],
   proactiveMaxFailStreak: ['连续失败上限', '连续失败几次就判定窗口关闭'],
   proactiveCompose: ['主动消息来源', 'model = 模型现写，fixed = 固定句子'],
   proactiveLines: ['固定句子池', 'proactiveCompose=fixed 时用'],
-  proactiveBurstAfterIdleMinutes: ['连发触发时长', '多久没回就连发几条'],
+  proactiveBurstAfterIdleMinutes: ['连发触发时长', '对方持续未回复时触发连发'],
   proactiveBurstMinCount: ['连发最少条数', ''],
   proactiveBurstMaxCount: ['连发最多条数', ''],
   proactiveQuestionChance: ['带问句概率', '主动消息里问一句的概率'],
   proactiveBurstAfter: ['沉默几次连发', '连续几次没被回就升级'],
   busyModeEnabled: ['忙碌模式', '他说去忙了就别打扰'],
-  busyIntervalMinutes: ['忙碌时打扰间隔', '分钟'],
+  busyIntervalMinutes: ['忙碌时打扰间隔', ''],
   autoSearch: ['自动联网', '遇到天气/新闻这类会自动搜'],
   searchProvider: ['搜索通道', '主用 AnySearch，失败自动回退'],
   anysearchBaseUrl: ['搜索接口地址', ''],
@@ -250,9 +253,9 @@ const CONFIG_LABELS = {
   searchFallback: ['搜索自动回退', '主通道失败时换备用'],
   searchHourlyLimit: ['每小时搜索上限', '0 = 不限'],
   searchDailyLimit: ['每天搜索上限', '0 = 不限'],
-  visionEnabled: ['识图', '收到图片能不能看懂'],
+  visionEnabled: ['识图', ''],
   visionProvider: ['识图通道', '默认 DeepSeek 自己看'],
-  visionModelDeepseek: ['识图模型', 'DeepSeek 侧的视觉模型'],
+  visionModelDeepseek: ['识图模型', ''],
   visionModel: ['备用识图模型', '豆包侧'],
   visionFallback: ['识图自动回退', '主用失败时切豆包'],
   visionApiKey: ['豆包 Key', '方舟平台'],
@@ -267,7 +270,7 @@ const CONFIG_LABELS = {
   imageGenMaxPerDay: ['每天生图上限', ''],
   autoImageEnabled: ['顺手发图', '聊天里自己拍/画一张发出来'],
   autoImageChance: ['顺手发图概率', ''],
-  autoImageMinGapTurns: ['发图最短间隔', '至少隔几轮'],
+  autoImageMinGapTurns: ['发图最短间隔', ''],
   autoImageMaxPerHour: ['自发图每小时上限', ''],
   autoImageMaxPerDay: ['自发图每天上限', ''],
   autoImageProactiveChance: ['主动带图概率', '主动消息附一张图的概率'],
@@ -314,6 +317,14 @@ route('POST',/^\/api\/wechat\/config$/,async(req,res)=>{
   const body=JSON.parse((await readBody(req,4096)).toString('utf8')||'{}');
   return json(res,200,{ok:true,config:await savePlatform('wechat-save',body)});
 });
+route('POST',/^\/api\/wechat\/login$/,async(req,res)=>{
+  const body=JSON.parse((await readBody(req,4096)).toString('utf8')||'{}');
+  if(!body||typeof body!=='object'||Array.isArray(body)||Object.keys(body).length)return bad(res,400,'微信登录参数无效');
+  if(localTransport()!=='ilink')return bad(res,400,'请先使用微信AI会话接入');
+  await savePlatform('wechat-save',{enabled:true});
+  await desktopControl('start');
+  return json(res,200,{ok:true,...await accountOperation('connect')});
+});
 
 route('GET',/^\/api\/qq\/config$/,async(req,res)=>json(res,200,{ok:true,config:await localOperation('qq_settings.py','get')}));
 route('POST',/^\/api\/qq\/config$/,async(req,res)=>{
@@ -337,24 +348,6 @@ route('POST', /^\/api\/persona-import\/(analyze|import)$/,async(req,res,m)=>{
   const body=JSON.parse((await readBody(req,16384)).toString('utf8')||'{}');
   if(!body||typeof body!=='object'||Array.isArray(body)||Object.keys(body).some(k=>!['source','target','self','persona','name','address','gender','relationship','allow_media'].includes(k)))return bad(res,400,'导入参数无效');
   return json(res,200,{ok:true,...await localOperation('import_persona.py',m[1],body)});
-});
-route('POST', /^\/api\/accounts$/,async(req,res)=>{
-  const body=JSON.parse((await readBody(req,16384)).toString('utf8')||'{}');
-  if(Object.keys(body).some(k=>k!=='label'))return bad(res,400,'只能填写使用者备注');
-  return json(res,200,{ok:true,account:await accountOperation('create',body)});
-});
-route('POST', /^\/api\/accounts\/([a-f0-9]{32})$/,async(req,res,m)=>{
-  const changes=JSON.parse((await readBody(req,16384)).toString('utf8')||'{}');
-  return json(res,200,{ok:true,account:await accountOperation('update',{id:m[1],changes})});
-});
-route('POST', /^\/api\/accounts\/([a-f0-9]{32})\/reauthorize$/,async(req,res,m)=>{
-  await readBody(req,16384);
-  return json(res,200,{ok:true,account:await accountOperation('reauthorize',{id:m[1]})});
-});
-route('GET', /^\/api\/accounts\/([a-f0-9]{32})\/qr$/,async(req,res,m)=>{
-  let result;try{result=await accountOperation('qr',{id:m[1]});}catch{return bad(res,404,'当前没有有效二维码，请刷新状态');}
-  const body=fs.readFileSync(result.file);
-  res.writeHead(200,{'content-type':'image/png','content-length':body.length,'cache-control':'no-store'});res.end(body);
 });
 
 route('GET', /^\/api\/health$/, (req, res) => json(res, 200, {
@@ -397,7 +390,6 @@ route('GET', /^\/api\/state$/, async (req, res) => {
   });
 });
 
-route('POST', /^\/api\/accounts\/([a-f0-9]{32})\/delete$/,async(req,res,m)=>{await readBody(req,16384);return json(res,200,{ok:true,...await accountOperation('delete',{id:m[1]})});});
 route('GET', /^\/api\/model-config$/,async(req,res)=>json(res,200,{ok:true,config:await localOperation('api_settings.py','get')}));
 for(const action of ['save','test','models'])route('POST',new RegExp('^/api/model-config/'+action+'$'),async(req,res)=>{
   const body=JSON.parse((await readBody(req,32768)).toString('utf8')||'{}');
@@ -406,6 +398,34 @@ for(const action of ['save','test','models'])route('POST',new RegExp('^/api/mode
   if(action==='save'&&wasRunning)await desktopControl('restart');
   return json(res,200,{ok:true,...(action==='save'?{config:result,restarted:wasRunning}:result)});
 });
+
+route('GET', /^\/api\/capabilities\/config$/,async(req,res)=>json(res,200,{ok:true,config:await localOperation('multimodal_settings.py','get')}));
+route('GET', /^\/api\/capabilities\/status$/,async(req,res)=>json(res,200,{ok:true,...await localOperation('capability_admin.py','status')}));
+route('POST', /^\/api\/capabilities\/(save|install|cancel|test)$/,async(req,res,m)=>{
+  const body=JSON.parse((await readBody(req,65536)).toString('utf8')||'{}');
+  if(m[1]==='save')return json(res,200,{ok:true,config:await localOperation('multimodal_settings.py','save',body)});
+  if(m[1]==='test'){
+    const result=await localOperation('multimodal_service.py','tts',{text:'你好，这是语忆AI的语音试听。',task_id:'console-preview'});
+    return json(res,200,{ok:!!result.ok,url:'/api/capabilities/preview?t='+Date.now()});
+  }
+  return json(res,200,{ok:true,...await localOperation('capability_admin.py',m[1],body)});
+});
+route('GET', /^\/api\/capabilities\/preview$/,async(req,res)=>{
+  const file=path.join(DESKTOP_ROOT,'data/media-tasks/console-preview/voice.wav');
+  if(!fs.existsSync(file))return bad(res,404,'请先生成试听语音');
+  const data=fs.readFileSync(file);res.writeHead(200,{'content-type':'audio/wav','content-length':data.length,'cache-control':'no-store'});res.end(data);
+});
+route('POST', /^\/api\/knowledge\/(list|add|update|delete|reindex|search|pick)$/,async(req,res,m)=>{
+  const body=JSON.parse((await readBody(req,65536)).toString('utf8')||'{}');
+  const result=m[1]==='reindex'?await localOperation('capability_admin.py','index',body):await localOperation('knowledge_api.py',m[1],body);
+  return json(res,200,{ok:true,...result});
+});
+route('POST', /^\/api\/persona-layers\/(load|save|legacy)$/,async(req,res,m)=>{
+  const body=JSON.parse((await readBody(req,1024*1024)).toString('utf8')||'{}');
+  return json(res,200,{ok:true,...await localOperation('persona_layers.py',m[1],body)});
+});
+setInterval(()=>localOperation('capability_admin.py','refresh').catch(()=>{}),120000).unref();
+
 route('GET', /^\/api\/memory\/scopes$/,async(req,res)=>json(res,200,{ok:true,...await localOperation('memory_editor.py','scopes')}));
 route('GET', /^\/api\/memory(?:\/(topics))?$/,async(req,res,m,url)=>{
   const body=Object.fromEntries(url.searchParams);body.offset=Number(body.offset||0);
@@ -434,6 +454,8 @@ route('POST', /^\/api\/personas\/save$/, async (req, res) => {
   const isNew = !fs.existsSync(full);
   if (isNew && listPersonas().length >= 200) return bad(res, 400, '人设太多了');
   fs.writeFileSync(full, body.content, 'utf8');
+  const layersDir=path.basename(full)==='persona.md'?path.join(path.dirname(full),'layers'):full.slice(0,-3);
+  if(fs.existsSync(path.join(layersDir,'layers.json')))fs.unlinkSync(path.join(layersDir,'layers.json'));
   return json(res, 200, { ok: true, name, created: isNew });
 });
 
@@ -449,6 +471,7 @@ route('POST', /^\/api\/personas\/rename$/, async (req, res) => {
   if (fs.existsSync(dst)) return bad(res, 409, '目标名字已存在');
   if(await usedByQQ(from))return bad(res,400,'QQ正在使用这个人设，请先在QQ板块更换');
   fs.renameSync(src, dst);
+  if(fs.existsSync(src.slice(0,-3)))fs.renameSync(src.slice(0,-3),dst.slice(0,-3));
   const cfg = loadConfig();
   if (String(cfg.defaultPersona || '').replace(/\.md$/i, '') === from) { cfg.defaultPersona = to; saveConfig(cfg); }
   return json(res, 200, { ok: true, from, to });
@@ -485,15 +508,18 @@ route('POST', /^\/api\/personas\/default$/, async (req, res) => {
   return json(res, 200, { ok: true, name: '' });
 });
 
-route('GET', /^\/api\/config$/, (req, res) => {
+route('GET', /^\/api\/config$/, async (req, res) => {
   const cfg = loadConfig();
-  const items = Object.keys(cfg).filter((k) => k !== '_说明' && (!cfg.desktopAdapterEnabled || desktopKeys.has(k))).sort().map((k) => {
+  let configured=[];
+  if(!cfg.desktopAdapterEnabled&&fs.existsSync(path.join(DESKTOP_ROOT,'data','legacy-api-keys.dpapi')))
+    ({configured}=await localOperation('api_settings.py','legacy-status'));
+  const items = Object.keys(cfg).filter((k) => k !== '_说明' && !replyFormatKeys.has(k) && (!cfg.desktopAdapterEnabled || desktopKeys.has(k))).sort().map((k) => {
     const meta = CONFIG_LABELS[k] || [];
     const enumMap = ENUM_LABELS[k];
     return {
       key: k,
       kind: configKind(k),
-      value: k.includes('ApiKey') ? (cfg[k] ? '<已设置>' : '') : cfg[k],
+      value: configKind(k)==='secret' ? ((cfg[k]||configured.includes(k)) ? '<已设置>' : '') : cfg[k],
       zh: meta[0] || '',
       desc: meta[1] || '',
       options: enumMap
@@ -705,12 +731,31 @@ route('POST', /^\/api\/life\/reset$/, async (req, res) => {
   return json(res, 200, { ok: true });
 });
 
-route('POST', /^\/api\/config$/, async (req, res) => {  const body = JSON.parse((await readBody(req)).toString('utf8') || '{}');
+route('POST', /^\/api\/config$/, async (req, res) => {
+  const body = JSON.parse((await readBody(req)).toString('utf8') || '{}');
   const patch = body.patch && typeof body.patch === 'object' ? body.patch : {};
+  return updateConfig(res,patch);
+});
+
+route('GET', /^\/api\/reply-format$/, (req,res)=>json(res,200,{ok:true,...multiReplySettings(loadConfig())}));
+route('POST', /^\/api\/reply-format$/, async(req,res)=>{
+  const config=JSON.parse((await readBody(req,4096)).toString('utf8')||'{}');
+  if(typeof config?.multiReplyEnabled!=='boolean')return bad(res,400,'请选择是否开启多段回复');
+  for(const [key,max] of Object.entries(MULTI_REPLY_LIMITS)){
+    const value=config[key];
+    if(!Number.isInteger(value)||value<1||value>max)
+      return bad(res,400,key==='multiReplyMaxMessages'?'一次回复应为 1–10 条':'总字数应为 1–200 字');
+  }
+  return updateConfig(res,multiReplySettings(config),true);
+});
+
+async function applyConfig(res,patch,replyFormat){
   const cfg = loadConfig();
   const changed = [];
+  const secrets={};
   for (const [k, v] of Object.entries(patch)) {
-    if (cfg.desktopAdapterEnabled && !desktopKeys.has(k)) continue;
+    if(replyFormat){cfg[k]=v;changed.push(k);continue;}
+    if (replyFormatKeys.has(k) || (cfg.desktopAdapterEnabled && !desktopKeys.has(k))) continue;
     if (!(k in cfg)) continue;
     const kind = configKind(k);
     if (kind === 'number') {
@@ -721,15 +766,22 @@ route('POST', /^\/api\/config$/, async (req, res) => {  const body = JSON.parse(
     } else if (kind === 'bool') {
       cfg[k] = v === true || v === 'true';
     } else if (kind === 'secret') {
-      if (typeof v === 'string' && v.trim()) cfg[k] = v.trim();
+      if (typeof v === 'string' && v.trim()){secrets[k]=v;cfg[k]='';}
     } else {
       cfg[k] = v;
     }
     changed.push(k);
   }
+  if(Object.keys(secrets).length)await localOperation('api_settings.py','legacy-save',secrets);
   saveConfig(cfg);
   return json(res, 200, { ok: true, changed });
-});
+}
+let configWrite=Promise.resolve();
+function updateConfig(res,patch,replyFormat=false){
+  const next=configWrite.catch(()=>{}).then(()=>applyConfig(res,patch,replyFormat));
+  configWrite=next;
+  return next;
+}
 
 route('GET', /^\/api\/stickers$/, (req, res) => json(res, 200, { ok: true, ...stickerStats() }));
 
@@ -784,6 +836,7 @@ route('POST', /^\/api\/stickers\/move$/, async (req, res) => {
     dst = path.join(dstDir, `${path.basename(file, ext)}_${Date.now()}${ext}`);
   }
   fs.renameSync(src, dst);
+
   return json(res, 200, { ok: true, file: path.basename(dst) });
 });
 
@@ -825,6 +878,32 @@ route('POST', /^\/api\/bot\/stop$/, async (req, res) => {
   return json(res, 200, { ok: true });
 });
 
+route('GET', /^\/api\/reply-diagnostics$/, (req,res,m,url)=>{
+  const platform=url.searchParams.get('platform')||'all';
+  const limit=Math.max(20,Math.min(2000,Math.floor(Number(url.searchParams.get('lines')))||400));
+  if(!['all','wechat','qq'].includes(platform))return bad(res,400,'日志平台无效');
+  const names={wechat:'微信',qq:'QQ'};
+  const rows=Object.keys(names).filter(name=>platform==='all'||platform===name).flatMap(name=>{
+    const file=path.join(DESKTOP_ROOT,'data','reply-diagnostics',name+'.jsonl');
+    return [file+'.1',file].flatMap(log=>tail(log,limit+1).split('\n').flatMap(line=>{
+      try{
+        const row=JSON.parse(line);
+        if(!Object.hasOwn(diagnosticLabels,row.stage)||typeof row.at!=='string'||!/^\d{4}-\d{2}-\d{2}T[0-9:.]+Z$/.test(row.at))return [];
+        const trace=typeof row.trace==='string'&&/^[a-f0-9]{12}$/.test(row.trace)?' #'+row.trace:'';
+        const elapsed=Number.isSafeInteger(row.ms)&&row.ms>=0?' · '+row.ms+' ms':'';
+        return [{at:row.at,text:row.at+' · '+names[name]+trace+' · '+diagnosticLabels[row.stage]+elapsed}];
+      }catch{return [];}
+    }));
+  });
+  rows.sort((a,b)=>a.at.localeCompare(b.at));
+  const content=rows.slice(-limit).map(row=>row.text).join('\n');
+  if(url.searchParams.get('download')==='1'){
+    res.writeHead(200,{'content-type':'text/plain; charset=utf-8','content-disposition':'attachment; filename="reply-diagnostics.txt"','cache-control':'no-store'});
+    return res.end(content);
+  }
+  return json(res,200,{ok:true,text:content});
+});
+
 route('GET', /^\/api\/logs$/, (req, res, m, url) => {
   const requested = Number(url.searchParams.get('lines') || 300);
   if (!Number.isFinite(requested)) return bad(res,400,'日志行数无效');
@@ -845,11 +924,11 @@ route('POST', /^\/api\/desktop\/(locate|config)$/, async (req,res,m) => {
 
 route('GET', /^\/api\/ilink\/qr$/, (req,res)=>{
   const file=path.join(DESKTOP_ROOT,'data','ilink-qr.png');
-  if(localTransport()!=='ilink'||!desktopStatus().qr||!pidAlive().running||!fs.existsSync(file))return bad(res,404,'当前无需扫码，请刷新状态');
+  if(localTransport()!=='ilink'||!desktopStatus().qr||!pidAlive().running||!fs.existsSync(file))return bad(res,404,'当前无需扫码，请刷新');
   const body=fs.readFileSync(file);res.writeHead(200,{'content-type':'image/png','content-length':body.length,'cache-control':'no-store'});res.end(body);
 });
 
-route('GET', /^\/(api-ui|memory-ui|import-ui|qq-ui)\.js$/, (req,res,m)=>{const body=fs.readFileSync(path.join(HERE,m[1]+'.js'));res.writeHead(200,{'content-type':'text/javascript; charset=utf-8','content-length':body.length,'cache-control':'no-store'});res.end(body);});
+route('GET', /^\/(api-ui|memory-ui|import-ui|qq-ui|capabilities-ui|knowledge-ui|layers-ui)\.js$/, (req,res,m)=>{const body=fs.readFileSync(path.join(HERE,m[1]+'.js'));res.writeHead(200,{'content-type':'text/javascript; charset=utf-8','content-length':body.length,'cache-control':'no-store'});res.end(body);});
 // 静态文件（console/index.html）
 route('GET', /^\/$|^\/index\.html$/, (req, res) => {
   const file = path.join(HERE, 'index.html');
@@ -860,9 +939,10 @@ route('GET', /^\/$|^\/index\.html$/, (req, res) => {
 });
 
 const server = http.createServer(async (req, res) => {
-  if(req.method === 'POST' && req.headers.origin && req.headers.origin !== `http://${HOST}:${PORT}`) return bad(res,403,'只允许本机控制台操作');
-  const url = new URL(req.url, `http://${req.headers.host || '127.0.0.1'}`);
-  const pathname = decodeURIComponent(url.pathname);
+  if(req.method === 'POST' && req.headers.origin && !new Set([`http://${HOST}:${PORT}`,`http://127.0.0.1:${PORT}`,`http://localhost:${PORT}`]).has(req.headers.origin)) return bad(res,403,'只允许本机控制台操作');
+  let url,pathname;
+  try{url=new URL(req.url,`http://${req.headers.host || '127.0.0.1'}`);pathname=decodeURIComponent(url.pathname);}
+  catch{return bad(res,400,'请求地址无效');}
   for (const r of routes) {
     if (r.method !== req.method) continue;
     const m = r.pattern.exec(pathname);

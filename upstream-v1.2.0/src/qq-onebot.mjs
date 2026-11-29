@@ -1,8 +1,9 @@
 import {randomUUID} from 'node:crypto';
 
-const ACTIONS=new Set(['get_login_info','get_status','get_image','get_msg','send_private_msg','send_group_msg']);
-export function parseEvent(text){
-  if(typeof text!=='string'||Buffer.byteLength(text)>2*1024*1024)throw Error('QQ消息过大');
+const ACTIONS=new Set(['get_login_info','get_status','get_image','get_record','get_msg','send_private_msg','send_group_msg']);
+const MESSAGE_LIMIT=2*1024*1024,RECORD_LIMIT=28*1024*1024;
+export function parseEvent(text,maxBytes=MESSAGE_LIMIT){
+  if(typeof text!=='string'||Buffer.byteLength(text)>maxBytes)throw Error('QQ消息过大');
   return JSON.parse(text,(key,value,context)=>{
     if(typeof value==='number'&&Number.isInteger(value)&&!Number.isSafeInteger(value)){
       if(!context?.source)throw Error('当前Node版本不能精确保留消息ID');
@@ -36,10 +37,11 @@ export class OneBotClient {
       });
       socket.addEventListener('message',event=>{
         if(this.socket!==socket)return;
-        let result;try{result=parseEvent(event.data);}catch{return;}
+        let result;try{result=parseEvent(event.data,[...this.pending.values()].some(call=>call.action==='get_record')?RECORD_LIMIT:MESSAGE_LIMIT);}catch{return;}
         if(!result||typeof result!=='object')return;
-        if(result.post_type){try{this.onEvent(result);}catch{}return;}
+        if(result.post_type){if(Buffer.byteLength(event.data)>MESSAGE_LIMIT)return;try{this.onEvent(result);}catch{}return;}
         const call=this.pending.get(result.echo);if(!call)return;
+        if(call.action!=='get_record'&&Buffer.byteLength(event.data)>MESSAGE_LIMIT)return;
         this.pending.delete(result.echo);clearTimeout(call.timer);
         if(result.status==='ok'&&result.retcode===0)call.resolve(result.data??{});
         else {const error=Error('QQ接口未确认操作，错误码 '+String(result.retcode).slice(0,10));error.ambiguous=call.action.startsWith('send_');call.reject(error);}
